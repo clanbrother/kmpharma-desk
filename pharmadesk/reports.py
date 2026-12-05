@@ -1,0 +1,154 @@
+"""Read-only reports. Each returns (columns, rows) so the UI/CSV/PDF export can share them."""
+from .core import D, f2, fmt_date, fmt_expiry, month_end_iso, r2, today_iso
+from .accounts import ageing, party_balance
+
+
+def _rows(cur):
+    return [list(r) for r in cur]
+
+
+def sales_register(conn, d1, d2, customer_id=None, salesman_id=None):
+    q = ("SELECT s.date, s.inv_no, p.name, s.pay_mode, s.taxable, s.cgst+s.sgst+s.igst, s.round_off, s.total, s.status "
+         "FROM sales_invoices s JOIN parties p ON p.id=s.customer_id WHERE s.date BETWEEN ? AND ?")
+    a = [d1, d2]
+    if customer_id:
+        q += " AND s.customer_id=?"; a.append(customer_id)
+    if salesman_id:
+        q += " AND s.salesman_id=?"; a.append(salesman_id)
+    rows = _rows(conn.execute(q + " ORDER BY s.date, s.id", a))
+    return ["Date", "Invoice", "Customer", "Mode", "Taxable", "GST", "Round off", "Total", "Status"], rows
+
+
+def purchase_register(conn, d1, d2, supplier_id=None):
+    q = ("SELECT b.date, b.entry_no, b.bill_no, p.name, b.taxable, b.cgst+b.sgst+b.igst, b.round_off, b.total, b.status "
+         "FROM purchase_bills b JOIN parties p ON p.id=b.supplier_id WHERE b.date BETWEEN ? AND ?")
+    a = [d1, d2]
+    if supplier_id:
+        q += " AND b.supplier_id=?"; a.append(supplier_id)
+    return ["Date", "Entry", "Supplier bill", "Supplier", "Taxable", "GST", "Round off", "Total", "Status"], \
+        _rows(conn.execute(q + " ORDER BY b.date, b.id", a))
+
+
+def gst_summary(conn, d1, d2):
+    """Rate-wise output tax (sales less sales returns) and input tax (purchases less purchase returns)."""
+    def agg(table, lines, key, date_col, status_col="status", extra=""):
+        return conn.execute(
+            f"SELECT l.gst_rate, SUM(l.taxable), SUM(l.cgst), SUM(l.sgst), SUM(l.igst) FROM {lines} l "
+            f"JOIN {table} h ON h.id=l.{key} WHERE h.{date_col} BETWEEN ? AND ? AND h.{status_col}='ACTIVE' {extra} "
+            "GROUP BY l.gst_rate", (d1, d2)).fetchall()
+    out = {}
+    def add(kind, rows, sign):
+        for r in rows:
+            e = out.setdefault((kind, r[0]), [0, 0, 0, 0])
+            for i in range(4):
+                e[i] += sign * (r[i + 1] or 0)
+    add("Sales", agg("sales_invoices", "sales_lines", "invoice_id", "date"), 1)
+    add("Sales", agg("returns", "return_lines", "return_id", "date", extra="AND h.kind='SR'"), -1)
+    add("Purchase", agg("purchase_bills", "purchase_lines", "bill_id", "date"), 1)
+    add("Purchase", agg("returns", "return_lines", "return_id", "date", extra="AND h.kind='PR'"), -1)
+    rows = [[k[0], k[1], *[f2(x) for x in v]] for k, v in sorted(out.items(), key=lambda kv: (kv[0][0] != "Sales", kv[0][1]))]
+    return ["Type", "GST %", "Taxable", "CGST", "SGST", "IGST"], rows
+
+
+def stock_report(conn, on_date=None, only_in_stock=True):
+    on_date = on_date or today_iso()
+    q = ("SELECT i.name, COALESCE(m.name,''), b.batch_no, b.expiry, b.qty, b.mrp, b.pur_rate, b.sale_rate, "
+         "b.qty*b.pur_rate FROM batches b JOIN items i ON i.id=b.item_id LEFT JOIN manufacturers m ON m.id=i.mfr_id")
+    if only_in_stock:
+        q += " WHERE b.qty>0"
+    rows = []
+    for r in conn.execute(q + " ORDER BY i.name, b.expiry"):
+        r = list(r); r[3] = fmt_expiry(r[3]); r[8] = f2(r[8]); rows.append(r)
+    return ["Item", "Company", "Batch", "Expiry", "Qty", "MRP", "Purchase rate", "PTR", "Value at cost"], rows
+
+
+def expiry_report(conn, months=3, on_date=None):
+    """Already expired and expiring within `months`."""
+    on_date = on_date or today_iso()
+    y, m = int(on_date[:4]), int(on_date[5:7])
+    m += months
+    y += (m - 1) // 12
+    m = (m - 1) % 12 + 1
+    limit = month_end_iso(y, m)
+    rows = []
+    for r in conn.execute(
+            "SELECT i.name, b.batch_no, b.expiry, b.qty, b.pur_rate*b.qty FROM batches b JOIN items i ON i.id=b.item_id "
+            "WHERE b.qty>0 AND b.expiry<=? ORDER BY b.expiry, i.name", (limit,)):
+        rows.append([r[0], r[1], fmt_expiry(r[2]), r[3], f2(r[4]), "EXPIRED" if r[2] < on_date else "Expiring"])
+    return ["Item", "Batch", "Expiry", "Qty", "Value at cost", "Status"], rows
+
+
+def low_stock(conn, on_date=None):
+    on_date = on_date or today_iso()
+    return ["Item", "Minimum", "In stock"], _rows(conn.execute(
+        "SELECT i.name, i.min_stock, COALESCE((SELECT SUM(qty) FROM batches b WHERE b.item_id=i.id AND b.expiry>=?),0) s "
+        "FROM items i WHERE i.active=1 AND i.min_stock>0 AND s<i.min_stock ORDER BY i.name", (on_date,)))
+
+
+def outstanding(conn, party_type="C", as_on=None):
+    cols = ["Party", "Phone", "0-30", "31-60", "61-90", "90+", "On account", "Balance"]
+    rows = [[a["name"], a["phone"] or "", a["0-30"], a["31-60"], a["61-90"], a["90+"], a["on_account"], a["balance"]]
+            for a in ageing(conn, party_type, as_on)]
+    return cols, rows
+
+
+def party_ledger(conn, party_id, d1="1900-01-01", d2="2999-12-31"):
+    ptype = conn.execute("SELECT type FROM parties WHERE id=?", (party_id,)).fetchone()["type"]
+    sign = 1 if ptype == "C" else -1
+    op = conn.execute("SELECT COALESCE(SUM(debit-credit),0) FROM ledger WHERE party_id=? AND date<?", (party_id, d1)).fetchone()[0] * sign
+    rows, bal = [["", "", "Opening balance", 0, 0, f2(op)]], op
+    for r in conn.execute("SELECT date, doc_no, narration, debit, credit FROM ledger WHERE party_id=? AND date BETWEEN ? AND ? "
+                          "ORDER BY date, id", (party_id, d1, d2)):
+        bal += sign * (r["debit"] - r["credit"])
+        rows.append([fmt_date(r["date"]), r["doc_no"], r["narration"] or "", r["debit"], r["credit"], f2(bal)])
+    return ["Date", "Doc no", "Details", "Debit", "Credit", "Balance"], rows
+
+
+def item_ledger(conn, item_id, d1="1900-01-01", d2="2999-12-31"):
+    rows = []
+    for r in conn.execute(
+            "SELECT m.date, m.doc_no, m.doc_type, b.batch_no, m.qty_in, m.qty_out FROM stock_moves m "
+            "JOIN batches b ON b.id=m.batch_id WHERE m.item_id=? AND m.date BETWEEN ? AND ? ORDER BY m.date, m.id",
+            (item_id, d1, d2)):
+        rows.append([fmt_date(r[0]), r[1], r[2], r[3], r[4], r[5]])
+    return ["Date", "Doc no", "Type", "Batch", "In", "Out"], rows
+
+
+def salesman_sales(conn, d1, d2):
+    return ["Salesman", "Invoices", "Sales"], _rows(conn.execute(
+        "SELECT COALESCE(sm.name,'(none)'), COUNT(*), SUM(s.total) FROM sales_invoices s LEFT JOIN salesmen sm ON sm.id=s.salesman_id "
+        "WHERE s.status='ACTIVE' AND s.date BETWEEN ? AND ? GROUP BY sm.id ORDER BY 3 DESC", (d1, d2)))
+
+
+def scheduled_register(conn, d1, d2):
+    """Schedule H / H1 / X drugs sold, for the drug inspector."""
+    return ["Date", "Invoice", "Customer", "DL no", "Drug", "Sch", "Batch", "Qty"], _rows(conn.execute(
+        "SELECT s.date, s.inv_no, p.name, COALESCE(p.dl_no,''), i.name, i.schedule, b.batch_no, l.qty+l.free_qty "
+        "FROM sales_lines l JOIN sales_invoices s ON s.id=l.invoice_id JOIN parties p ON p.id=s.customer_id "
+        "JOIN items i ON i.id=l.item_id JOIN batches b ON b.id=l.batch_id "
+        "WHERE i.schedule<>'' AND s.status='ACTIVE' AND s.date BETWEEN ? AND ? ORDER BY s.date, s.id", (d1, d2)))
+
+
+def top_items(conn, d1, d2, limit=20):
+    return ["Item", "Qty sold", "Amount"], _rows(conn.execute(
+        "SELECT i.name, SUM(l.qty), SUM(l.amount) FROM sales_lines l JOIN sales_invoices s ON s.id=l.invoice_id "
+        "JOIN items i ON i.id=l.item_id WHERE s.status='ACTIVE' AND s.date BETWEEN ? AND ? GROUP BY i.id ORDER BY 3 DESC LIMIT ?",
+        (d1, d2, limit)))
+
+
+def dashboard(conn, on_date=None):
+    on_date = on_date or today_iso()
+    one = lambda q, a=(): conn.execute(q, a).fetchone()[0] or 0
+    y, m = int(on_date[:4]), int(on_date[5:7])
+    m3 = m + 3; y3 = y + (m3 - 1) // 12; m3 = (m3 - 1) % 12 + 1
+    return {
+        "today_sales": f2(one("SELECT SUM(total) FROM sales_invoices WHERE date=? AND status='ACTIVE'", (on_date,))),
+        "today_bills": one("SELECT COUNT(*) FROM sales_invoices WHERE date=? AND status='ACTIVE'", (on_date,)),
+        "month_sales": f2(one("SELECT SUM(total) FROM sales_invoices WHERE substr(date,1,7)=? AND status='ACTIVE'", (on_date[:7],))),
+        "receivable": f2(sum(a["balance"] for a in ageing(conn, "C", on_date))),
+        "payable": f2(sum(a["balance"] for a in ageing(conn, "S", on_date))),
+        "stock_value": f2(one("SELECT SUM(qty*pur_rate) FROM batches WHERE qty>0 AND expiry>=?", (on_date,))),
+        "expired_value": f2(one("SELECT SUM(qty*pur_rate) FROM batches WHERE qty>0 AND expiry<?", (on_date,))),
+        "expiring_3m": one("SELECT COUNT(*) FROM batches WHERE qty>0 AND expiry>=? AND expiry<=?", (on_date, month_end_iso(y3, m3))),
+        "low_stock": len(low_stock(conn, on_date)[1]),
+    }

@@ -1,0 +1,252 @@
+"""Purchase entry (F3) and returns (F5)."""
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QRadioButton, QSpinBox, QVBoxLayout,
+)
+
+from .. import masters, trading
+from ..core import BusinessError, fmt_expiry, is_interstate, parse_expiry
+from .common import (
+    AMBER, GREEN, RED, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, label, make_table, money,
+    qdate_to_iso, warn,
+)
+
+
+def _spin(maxv=999999, dec=0):
+    s = QDoubleSpinBox() if dec else QSpinBox()
+    s.setRange(0, maxv); s.setButtonSymbols(s.ButtonSymbols.NoButtons)
+    if dec:
+        s.setDecimals(dec)
+    return s
+
+
+class PurchasePage(Page):
+    def __init__(self, conn, main=None):
+        super().__init__(conn, main)
+        self.lines, self.cur = [], None
+        root = QVBoxLayout(self); root.setContentsMargins(20, 14, 20, 14); root.setSpacing(10)
+        root.addLayout(self.title_bar("Purchase entry", "Enter the supplier's bill. Stock is added batch-wise."))
+        top = QHBoxLayout()
+        self.supplier = PartyCombo(conn, "S"); self.supplier.setMinimumWidth(320)
+        self.bill_no = QLineEdit(); self.bill_no.setPlaceholderText("Supplier bill no")
+        self.date = date_edit()
+        self.bill_total = _spin(99999999, 2)
+        for t, w in (("Supplier", self.supplier), ("Supplier bill no", self.bill_no), ("Bill date", self.date), ("Bill total as printed (optional)", self.bill_total)):
+            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col)
+        top.addStretch(1)
+        root.addWidget(card(top))
+
+        g = QGridLayout(); g.setHorizontalSpacing(8)
+        self.search = ItemSearch(conn, lambda: qdate_to_iso(self.date.date())); self.search.setMinimumWidth(300)
+        self.batch = QLineEdit(); self.batch.setPlaceholderText("Batch")
+        self.exp = QLineEdit(); self.exp.setPlaceholderText("MM/YY"); self.exp.setMaxLength(7)
+        self.qty, self.free = _spin(), _spin()
+        self.rate, self.mrp, self.ptr, self.disc = _spin(999999, 2), _spin(999999, 2), _spin(999999, 2), _spin(100, 2)
+        self.gst = QComboBox(); self.gst.addItems(["0", "5", "12", "18", "28"]); self.gst.setCurrentText("12")
+        self.add_btn = QPushButton("Add  ↵"); self.add_btn.setObjectName("primary")
+        cols = [("Medicine", self.search), ("Batch", self.batch), ("Expiry", self.exp), ("Qty", self.qty), ("Free", self.free),
+                ("Purchase rate", self.rate), ("MRP", self.mrp), ("Sale rate (PTR)", self.ptr), ("Disc %", self.disc), ("GST %", self.gst), ("", self.add_btn)]
+        for i, (h, w) in enumerate(cols):
+            g.addWidget(label(h, "muted"), 0, i); g.addWidget(w, 1, i)
+        g.setColumnStretch(0, 3)
+        root.addWidget(card(g))
+        self.hint = QLabel(""); root.addWidget(self.hint)
+
+        self.table = make_table(["#", "Medicine", "Batch", "Exp", "Qty", "Free", "Rate", "MRP", "PTR", "Disc %", "GST %", "Amount"],
+                                [36, 280, 90, 60, 60, 60, 80, 80, 80, 60, 60, 100], stretch=1)
+        root.addWidget(self.table, 1)
+        bot = QHBoxLayout()
+        self.del_btn = QPushButton("Remove line  (Del)"); self.del_btn.setObjectName("danger")
+        bot.addWidget(self.del_btn); bot.addStretch(1)
+        self.totals = QLabel(""); bot.addWidget(self.totals)
+        self.save_btn = QPushButton("Save purchase  (F10)"); self.save_btn.setObjectName("primary")
+        bot.addWidget(self.save_btn); root.addLayout(bot)
+
+        self.search.picked.connect(self.pick)
+        self.disc.lineEdit().returnPressed.connect(self.add_line)
+        self.add_btn.clicked.connect(self.add_line)
+        self.del_btn.clicked.connect(self.remove)
+        self.save_btn.clicked.connect(self.save)
+        self.rate.valueChanged.connect(self.show_margin); self.ptr.valueChanged.connect(self.show_margin)
+        for k in ("F10", "Ctrl+S"):
+            QShortcut(QKeySequence(k), self, activated=self.save)
+        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove)
+        for a, b in ((self.batch, self.exp), (self.exp, self.qty)):
+            a.returnPressed.connect(lambda b=b: b.setFocus())
+        for a, b in ((self.qty, self.free), (self.free, self.rate), (self.rate, self.mrp), (self.mrp, self.ptr), (self.ptr, self.disc)):
+            a.lineEdit().returnPressed.connect(lambda b=b: (b.setFocus(), b.selectAll()))
+
+    def refresh(self):
+        self.supplier.reload(); self.search.setFocus()
+
+    def interstate(self):
+        pid = self.supplier.party_id()
+        if not pid:
+            return False
+        return is_interstate(masters.get_company(self.conn)["state_code"], masters.get_party(self.conn, pid)["state_code"])
+
+    def pick(self, x):
+        self.cur = x
+        self.gst.setCurrentText(f"{x['gst_rate']:g}")
+        it = masters.get_item(self.conn, x["id"])
+        last = trading.last_purchase_rate(self.conn, x["id"])
+        self.mrp.setValue(it["mrp"] or 0); self.ptr.setValue(it["sale_rate"] or 0); self.rate.setValue(last or 0)
+        self.hint.setText(f"<b>{x['name']}</b>  ·  last purchase rate {('₹ %.2f' % last) if last else 'none yet'}  ·  stock {x['stock']}")
+        self.batch.setFocus()
+
+    def show_margin(self):
+        if self.cur and self.rate.value() > 0 and self.ptr.value() > 0:
+            m = (self.ptr.value() - self.rate.value()) / self.ptr.value() * 100
+            col = RED if m < 0 else (AMBER if m < 5 else GREEN)
+            self.hint.setText(self.hint.text().split("  ·  margin")[0] + f"  ·  <span style='color:{col}'>margin {m:.1f}%</span>")
+
+    def add_line(self):
+        if not self.cur:
+            warn(self, "Type a medicine name and pick it from the list first."); self.search.setFocus(); return
+        try:
+            exp = parse_expiry(self.exp.text())
+        except BusinessError as e:
+            warn(self, str(e)); self.exp.setFocus(); return
+        if not self.batch.text().strip():
+            warn(self, "Enter the batch number."); self.batch.setFocus(); return
+        if self.qty.value() <= 0 or self.rate.value() <= 0:
+            warn(self, "Enter quantity and purchase rate."); return
+        self.lines.append(dict(item_id=self.cur["id"], name=self.cur["name"], batch_no=self.batch.text().strip().upper(), expiry=exp,
+                               qty=self.qty.value(), free_qty=self.free.value(), rate=self.rate.value(), mrp=self.mrp.value(),
+                               sale_rate=self.ptr.value(), disc_pct=self.disc.value(), gst_rate=float(self.gst.currentText())))
+        self.cur = None
+        for w in (self.batch, self.exp):
+            w.clear()
+        for w in (self.qty, self.free, self.rate, self.mrp, self.ptr, self.disc):
+            w.setValue(0)
+        self.render(); self.search.setFocus()
+
+    def remove(self):
+        r = self.table.currentRow()
+        if 0 <= r < len(self.lines):
+            del self.lines[r]; self.render()
+
+    def render(self):
+        rows = []
+        for i, l in enumerate(self.lines, 1):
+            amt = trading.preview_totals([l], self.interstate())["total"]
+            rows.append([i, l["name"], l["batch_no"], fmt_expiry(l["expiry"]), l["qty"], l["free_qty"] or "", f"{l['rate']:.2f}", f"{l['mrp']:.2f}",
+                         f"{l['sale_rate']:.2f}", f"{l['disc_pct']:g}" if l["disc_pct"] else "", f"{l['gst_rate']:g}", money(amt)])
+        fill(self.table, rows, numeric_cols=(0, 4, 5, 6, 7, 8, 9, 10, 11))
+        if self.lines:
+            t = trading.preview_totals(self.lines, self.interstate())
+            diff = ""
+            if self.bill_total.value():
+                d = round(self.bill_total.value() - float(t["total"]), 2)
+                diff = (f" &nbsp; <span style='color:{GREEN}'>✓ matches supplier bill</span>" if abs(d) <= 1
+                        else f" &nbsp; <span style='color:{RED}'>differs from supplier bill by ₹ {abs(d):.2f}</span>")
+            self.totals.setText(f"Taxable {money(t['taxable'])} &nbsp; GST {money(t['cgst'] + t['sgst'] + t['igst'])} &nbsp; "
+                                f"<span style='font-size:20px'><b>₹ {money(t['total'])}</b></span>{diff}")
+        else:
+            self.totals.setText("")
+
+    def save(self):
+        sid = self.supplier.party_id()
+        if not sid:
+            warn(self, "Choose the supplier."); return
+        if not self.lines:
+            warn(self, "Add at least one medicine."); return
+        t = trading.preview_totals(self.lines, self.interstate())
+        if self.bill_total.value() and abs(self.bill_total.value() - float(t["total"])) > 1:
+            if not ask(self, f"Your total ₹ {money(t['total'])} differs from the supplier's bill ₹ {self.bill_total.value():,.2f}.\n\nSave anyway?", "Totals differ", "Save anyway", "Go back"):
+                return
+        ok, bid = guard(self, trading.create_purchase, self.conn, sid, self.bill_no.text(), qdate_to_iso(self.date.date()), self.lines)
+        if ok:
+            if self.main:
+                self.main.toast(f"Purchase saved  ·  ₹ {money(t['total'])}")
+            self.lines = []; self.bill_no.clear(); self.bill_total.setValue(0); self.render(); self.search.setFocus()
+
+
+class ReturnsPage(Page):
+    def __init__(self, conn, main=None):
+        super().__init__(conn, main)
+        self.lines, self.cur = [], None
+        root = QVBoxLayout(self); root.setContentsMargins(20, 14, 20, 14); root.setSpacing(10)
+        root.addLayout(self.title_bar("Returns", "Customer returns to us (credit note) or our returns to a supplier (debit note)."))
+        top = QHBoxLayout()
+        self.kind = QComboBox(); self.kind.addItem("Customer return (sales return)", "SR"); self.kind.addItem("Return to supplier (purchase return)", "PR")
+        self.party = PartyCombo(conn, "C"); self.party.setMinimumWidth(300)
+        self.date = date_edit(); self.reason = QLineEdit(); self.reason.setPlaceholderText("Reason (expired, damaged, wrong supply…)")
+        self.restock = QCheckBox("Put back in stock"); self.restock.setChecked(True)
+        for t, w in (("Type", self.kind), ("Party", self.party), ("Date", self.date), ("Reason", self.reason)):
+            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col)
+        top.addWidget(self.restock); root.addWidget(card(top))
+        g = QGridLayout()
+        self.search = ItemSearch(conn, lambda: qdate_to_iso(self.date.date())); self.search.setMinimumWidth(300)
+        self.batch = QComboBox(); self.batch.setMinimumWidth(240)
+        self.qty = _spin(); self.rate = _spin(999999, 2); self.disc = _spin(100, 2)
+        self.add_btn = QPushButton("Add  ↵"); self.add_btn.setObjectName("primary")
+        for i, (h, w) in enumerate([("Medicine", self.search), ("Batch", self.batch), ("Qty", self.qty), ("Rate", self.rate), ("Disc %", self.disc), ("", self.add_btn)]):
+            g.addWidget(label(h, "muted"), 0, i); g.addWidget(w, 1, i)
+        g.setColumnStretch(0, 3); root.addWidget(card(g))
+        self.table = make_table(["#", "Medicine", "Batch", "Qty", "Rate", "Disc %", "GST %", "Amount"], [36, 300, 100, 60, 80, 60, 60, 100], stretch=1)
+        root.addWidget(self.table, 1)
+        bot = QHBoxLayout(); self.del_btn = QPushButton("Remove line"); self.del_btn.setObjectName("danger")
+        self.totals = QLabel(""); self.save_btn = QPushButton("Save return"); self.save_btn.setObjectName("primary")
+        bot.addWidget(self.del_btn); bot.addStretch(1); bot.addWidget(self.totals); bot.addWidget(self.save_btn); root.addLayout(bot)
+        self.kind.currentIndexChanged.connect(self.kind_changed)
+        self.search.picked.connect(self.pick); self.add_btn.clicked.connect(self.add_line)
+        self.del_btn.clicked.connect(self.remove); self.save_btn.clicked.connect(self.save)
+
+    def refresh(self):
+        self.party.reload()
+
+    def kind_changed(self):
+        self.party.ptype = "C" if self.kind.currentData() == "SR" else "S"
+        self.party.reload(); self.restock.setVisible(self.kind.currentData() == "SR")
+        self.lines = []; self.render()
+
+    def pick(self, x):
+        self.cur = x
+        self.batch.clear()
+        for b in trading.available_batches(self.conn, x["id"], include_empty=True, include_expired=True):
+            self.batch.addItem(f"{b['batch_no']}  ·  exp {fmt_expiry(b['expiry'])}  ·  qty {b['qty']}", b)
+        if self.batch.count() == 0:
+            warn(self, "This medicine has no batches yet."); return
+        b = self.batch.currentData()
+        self.rate.setValue((b["sale_rate"] if self.kind.currentData() == "SR" else b["pur_rate"]) or 0)
+        self.qty.setFocus()
+
+    def add_line(self):
+        if not self.cur or not self.batch.currentData():
+            warn(self, "Pick a medicine and batch first."); return
+        if self.qty.value() <= 0:
+            warn(self, "Enter the quantity."); return
+        self.lines.append(dict(item_id=self.cur["id"], name=self.cur["name"], batch_id=self.batch.currentData()["id"],
+                               batch_no=self.batch.currentData()["batch_no"], qty=self.qty.value(), rate=self.rate.value(),
+                               disc_pct=self.disc.value(), gst_rate=self.cur["gst_rate"]))
+        self.cur = None; self.batch.clear(); self.qty.setValue(0); self.rate.setValue(0); self.disc.setValue(0)
+        self.render(); self.search.setFocus()
+
+    def remove(self):
+        r = self.table.currentRow()
+        if 0 <= r < len(self.lines):
+            del self.lines[r]; self.render()
+
+    def _inter(self):
+        pid = self.party.party_id()
+        return bool(pid) and is_interstate(masters.get_company(self.conn)["state_code"], masters.get_party(self.conn, pid)["state_code"])
+
+    def render(self):
+        rows = [[i, l["name"], l["batch_no"], l["qty"], f"{l['rate']:.2f}", f"{l['disc_pct']:g}" if l["disc_pct"] else "", f"{l['gst_rate']:g}",
+                 money(trading.preview_totals([l], self._inter())["total"])] for i, l in enumerate(self.lines, 1)]
+        fill(self.table, rows, numeric_cols=(0, 3, 4, 5, 6, 7))
+        self.totals.setText(f"<span style='font-size:20px'><b>₹ {money(trading.preview_totals(self.lines, self._inter())['total'])}</b></span>" if self.lines else "")
+
+    def save(self):
+        pid = self.party.party_id()
+        if not pid:
+            warn(self, "Choose the party."); return
+        ok, rid = guard(self, trading.create_return, self.conn, self.kind.currentData(), pid, qdate_to_iso(self.date.date()), self.lines,
+                        self.reason.text(), self.restock.isChecked())
+        if ok:
+            if self.main:
+                self.main.toast("Return saved")
+            self.lines = []; self.reason.clear(); self.render()

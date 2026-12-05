@@ -1,0 +1,34 @@
+name: Build Windows release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Stamp version from tag
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          (Get-Content pharmadesk/__init__.py) -replace 'APP_VERSION = ".*"', "APP_VERSION = `"$v`"" | Set-Content pharmadesk/__init__.py
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+      - name: Tests
+        run: python -m pytest -q tests
+      - name: Build exe
+        run: pyinstaller --noconfirm --clean --windowed --name KMPharmaDesk --hidden-import dbfread --hidden-import xlrd --hidden-import openpyxl main.py
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/KMPharmaDesk -DestinationPath KMPharmaDesk-windows.zip
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${{ github.ref_name }}" KMPharmaDesk-windows.zip --title "KM Pharma Desk ${{ github.ref_name }}" --notes-file RELEASE_NOTES.md

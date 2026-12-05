@@ -1,0 +1,121 @@
+import pytest
+from pharmadesk import db, masters, trading, accounts, auth
+from pharmadesk.core import BusinessError
+
+@pytest.fixture
+def conn(tmp_path):
+    c = db.connect(str(tmp_path / "t.db"))
+    db.init_db(c)
+    return c
+
+def mk(conn):
+    cust = masters.save_party(conn, {"type": "C", "name": "Sri Medicals", "state_code": "33", "credit_limit": 50000})
+    sup = masters.save_party(conn, {"type": "S", "name": "ABC Pharma", "state_code": "33"})
+    item = masters.save_item(conn, {"name": "DOLO 650", "gst_rate": 12, "scheme_buy": 6, "scheme_free": 1})
+    masters.save_item(conn, {"name": "Paradol 500", "gst_rate": 12})
+    return cust, sup, item
+
+def test_login(conn):
+    auth.seed_admin(conn)
+    assert auth.verify_login(conn, "KMPHARMA", "KM@2026")
+    assert not auth.verify_login(conn, "KMPHARMA", "bad")
+
+def test_flow(conn):
+    cust, sup, item = mk(conn)
+    trading.create_purchase(conn, sup, "B1", "2026-12-01", [dict(item_id=item, batch_no="a1", expiry="03/28", qty=100, free_qty=10, rate=20, mrp=40, sale_rate=25)])
+    assert accounts.party_balance(conn, sup) > 0
+    bs = trading.available_batches(conn, item, "2026-12-05")
+    assert bs[0]["qty"] == 110
+    r = trading.search_items(conn, "dol", "2026-12-05")
+    assert {x["name"] for x in r} == {"DOLO 650", "PARADOL 500"} and r[0]["name"] == "DOLO 650" and r[0]["offer"] == "6+1"
+    assert trading.scheme_free(6, 1, 20) == 3
+    inv = trading.create_sale(conn, cust, "2026-12-05", [dict(item_id=item, batch_id=bs[0]["id"], qty=20, free_qty=0, rate=25)])
+    assert trading.available_batches(conn, item)[0]["qty"] == 90
+    tot = trading.get_invoice(conn, inv)["total"]
+    assert accounts.party_balance(conn, cust) == tot
+    accounts.save_receipt(conn, cust, "2026-12-06", tot)
+    assert accounts.party_balance(conn, cust) == 0 and not accounts.pending_bills(conn, cust)
+    with pytest.raises(BusinessError):
+        trading.create_sale(conn, cust, "2026-12-05", [dict(item_id=item, batch_id=bs[0]["id"], qty=500, rate=25)])
+    trading.cancel_sale(conn, inv)
+    assert trading.available_batches(conn, item)[0]["qty"] == 110
+
+def test_cash_sale_and_expired(conn):
+    cust, sup, item = mk(conn)
+    trading.add_opening_stock(conn, item, "x1", "01/26", 10, 40, 25, 20, "2026-12-01") if False else None
+    trading.create_purchase(conn, sup, "B2", "2026-12-01", [dict(item_id=item, batch_no="b", expiry="12/26", qty=10, rate=20, mrp=40, sale_rate=25)])
+    b = trading.available_batches(conn, item, "2026-12-05")[0]
+    inv = trading.create_sale(conn, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=2, free_qty=1, rate=25)], pay_mode="CASH")
+    assert accounts.party_balance(conn, cust) == 0
+    with pytest.raises(BusinessError):
+        trading.create_sale(conn, cust, "2027-01-05", [dict(item_id=item, batch_id=b["id"], qty=1, rate=25)])
+
+def test_reports_backup(conn, tmp_path):
+    from pharmadesk import reports, backup
+    cust, sup, item = mk(conn)
+    trading.create_purchase(conn, sup, "B3", "2026-12-01", [dict(item_id=item, batch_no="z", expiry="01/27", qty=50, rate=20, mrp=40, sale_rate=25)])
+    b = trading.available_batches(conn, item, "2026-12-05")[0]
+    trading.create_sale(conn, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=5, rate=25)])
+    assert not backup.integrity_report(conn)
+    assert reports.dashboard(conn, "2026-12-05")["today_bills"] == 1
+    assert reports.gst_summary(conn, "2026-12-01", "2026-12-31")[1]
+    assert reports.expiry_report(conn, 3, "2026-12-05")[1]
+    assert reports.party_ledger(conn, cust)[1]
+    f = backup.make_backup(conn, tmp_path / "bk")
+    trading.adjust_stock(conn, b["id"], -3, "damaged")
+    backup.restore_backup(conn, f)
+    assert trading.available_batches(conn, item)[0]["qty"] == 45
+
+def test_import(conn, tmp_path):
+    import csv
+    from pharmadesk import importer
+    f = tmp_path / "items.csv"
+    with open(f, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Product Name", "Packing", "GST %", "MRP", "PTR", "Scheme", "Company"])
+        w.writerow(["Dolo 650", "15TAB", 12, 30.91, 24.5, "6+1", "Micro Labs"])
+        w.writerow(["Crocin", "15TAB", 7, 20, 15, "", "GSK"])
+    h, rows = importer.read_table(f)
+    m = importer.auto_map(h, "items")
+    assert set(m) >= {"name", "pack", "gst_rate", "mrp", "sale_rate", "scheme", "company"}
+    a = importer.analyze(conn, "items", h, rows, m)
+    assert a["total"] == 2 and a["warn"] == 1
+    r = importer.apply(conn, "items", rows, m)
+    assert r["imported"] == 1 and len(r["failed"]) == 1
+    assert trading.search_items(conn, "dolo")[0]["offer"] == "6+1"
+    s = tmp_path / "stock.csv"
+    s.write_text("Item,Batch,Exp,Qty,MRP\nDOLO 650,AB12,03/28,100,30.91\n")
+    h, rows = importer.read_table(s)
+    m = importer.auto_map(h, "stock")
+    assert importer.apply(conn, "stock", rows, m)["imported"] == 1
+    assert not __import__("pharmadesk.backup", fromlist=["x"]).integrity_report(conn)
+
+def test_pdf_export(conn, tmp_path):
+    from pharmadesk import invoice_pdf, exporter, reports
+    cust, sup, item = mk(conn)
+    trading.create_purchase(conn, sup, "B9", "2026-12-01", [dict(item_id=item, batch_no="z", expiry="01/28", qty=50, rate=20, mrp=40, sale_rate=25)])
+    b = trading.available_batches(conn, item, "2026-12-05")[0]
+    inv = trading.create_sale(conn, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=5, free_qty=1, rate=25)])
+    p = invoice_pdf.invoice_pdf(conn, inv, tmp_path / "i.pdf")
+    assert p.stat().st_size > 1500
+    invoice_pdf.table_pdf("Stock", *reports.stock_report(conn), tmp_path / "s.pdf")
+    exporter.export_everything(conn, tmp_path / "all.xlsx")
+    exporter.write_table(tmp_path / "x.csv", *reports.stock_report(conn))
+
+def test_updater_and_migration(tmp_path, monkeypatch):
+    from pharmadesk import updater
+    assert updater.is_newer("v1.0.1", "1.0.0") and updater.is_newer("1.10.0", "1.9.9")
+    assert not updater.is_newer("1.0.0", "1.0.0") and not updater.is_newer("0.9", "1.0.0")
+    rel = {"tag_name": "v1.2.0", "body": "New: x", "assets": [{"name": "KMPharmaDesk-windows.zip", "browser_download_url": "http://x/z.zip"}]}
+    assert updater._pick(rel, "1.0.0")["url"] == "http://x/z.zip"
+    assert updater._pick({"tag_name": "v1.2.0", "assets": []}, "1.0.0") is None
+    # a future migration is applied once, after a safety backup
+    monkeypatch.setenv("PHARMADESK_HOME", str(tmp_path))
+    c = db.connect(str(tmp_path / "m.db"))
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 1
+    monkeypatch.setattr(db, "MIGRATIONS", ["ALTER TABLE items ADD COLUMN barcode TEXT"])
+    db.init_db(c)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 2
+    c.execute("SELECT barcode FROM items")
+    db.init_db(c)  # idempotent
+    assert list((tmp_path / "backups").glob("*before_upgrade*"))

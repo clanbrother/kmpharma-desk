@@ -1,0 +1,309 @@
+"""Bring data in from Shakthi G-Sales (or any software) via Excel / CSV / DBF files."""
+import csv
+import re
+from datetime import date, datetime
+from pathlib import Path
+
+from .core import BusinessError, f2, parse_expiry, today_iso
+from .db import transaction
+
+KINDS = {
+    "items": "Items / medicines",
+    "customers": "Customers",
+    "suppliers": "Suppliers",
+    "stock": "Batch-wise stock",
+    "outstanding_c": "Customer outstanding bills",
+    "outstanding_s": "Supplier outstanding bills",
+}
+
+FIELDS = {
+    "items": [("name", "Item name", True), ("pack", "Pack", False), ("hsn", "HSN", False), ("gst_rate", "GST %", False),
+              ("mrp", "MRP", False), ("sale_rate", "PTR / Sale rate", False), ("pur_rate", "Purchase rate", False),
+              ("scheme", "Scheme (e.g. 6+1)", False), ("company", "Company", False), ("schedule", "Schedule", False),
+              ("min_stock", "Minimum stock", False), ("rack", "Rack", False)],
+    "party": [("name", "Name", True), ("address", "Address", False), ("city", "City", False), ("gstin", "GSTIN", False),
+              ("phone", "Phone", False), ("dl_no", "Drug licence no", False), ("credit_limit", "Credit limit", False),
+              ("credit_days", "Credit days", False), ("state_code", "State code", False)],
+    "stock": [("item", "Item name", True), ("batch_no", "Batch", True), ("expiry", "Expiry", True), ("qty", "Quantity", True),
+              ("mrp", "MRP", False), ("sale_rate", "PTR / Sale rate", False), ("pur_rate", "Purchase rate", False),
+              ("gst_rate", "GST %", False)],
+    "outstanding": [("party", "Party name", True), ("bill_no", "Bill no", False), ("date", "Bill date", False),
+                    ("amount", "Pending amount", True)],
+}
+SYN = {
+    "name": ["name", "item name", "itemname", "product", "product name", "description", "party name", "customer name", "supplier name", "customer", "supplier", "particulars", "ledger name"],
+    "item": ["item", "item name", "itemname", "product", "product name", "description", "medicine"],
+    "pack": ["pack", "packing", "unit", "pack size"], "hsn": ["hsn", "hsn code", "hsn/sac"],
+    "gst_rate": ["gst", "gst %", "gst%", "gst rate", "tax", "tax %", "igst"],
+    "mrp": ["mrp", "m.r.p", "m.r.p."], "sale_rate": ["ptr", "sale rate", "selling rate", "srate", "s.rate", "rate", "sales rate", "ptr rate"],
+    "pur_rate": ["pur rate", "purchase rate", "prate", "p.rate", "cost", "ptd", "purchase price"],
+    "scheme": ["scheme", "offer", "free scheme"], "company": ["company", "mfr", "manufacturer", "mfg", "make"],
+    "schedule": ["schedule", "sch", "drug schedule"], "min_stock": ["min stock", "minimum", "min qty", "reorder", "min"],
+    "rack": ["rack", "location", "shelf"], "address": ["address", "addr", "address1", "address 1"],
+    "city": ["city", "place", "town", "area"], "gstin": ["gstin", "gst no", "gst number", "gstin/uin", "gst in"],
+    "phone": ["phone", "mobile", "mobile no", "contact", "phone no", "cell"], "dl_no": ["dl no", "dl", "drug licence", "drug license", "dl number", "licence no"],
+    "credit_limit": ["credit limit", "limit", "cr limit"], "credit_days": ["credit days", "days", "cr days"],
+    "state_code": ["state code", "state", "statecode"],
+    "batch_no": ["batch", "batch no", "batchno", "batch number"], "expiry": ["expiry", "exp", "exp date", "expiry date", "exp."],
+    "qty": ["qty", "quantity", "stock", "closing", "closing stock", "balance", "cl stock", "bal qty"],
+    "party": ["party", "party name", "customer", "customer name", "supplier", "supplier name", "name", "account", "particulars"],
+    "bill_no": ["bill no", "bill", "invoice", "invoice no", "inv no", "bill number", "ref no", "voucher no"],
+    "date": ["date", "bill date", "invoice date", "inv date", "dt"],
+    "amount": ["amount", "pending", "outstanding", "balance", "pending amount", "bal", "due", "net amount", "bill amount"],
+}
+
+
+def fields_for(kind):
+    return FIELDS["party" if kind in ("customers", "suppliers") else "outstanding" if kind.startswith("outstanding") else kind]
+
+
+def _norm(s):
+    return re.sub(r"[^a-z0-9%.+/ ]", "", str(s or "").lower()).strip()
+
+
+def read_table(path):
+    """Returns (headers, rows) where rows are lists of plain Python values."""
+    path = Path(path)
+    ext = path.suffix.lower()
+    if ext in (".csv", ".txt", ".tsv"):
+        for enc in ("utf-8-sig", "cp1252", "latin-1"):
+            try:
+                text = path.read_text(encoding=enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        dialect = csv.Sniffer().sniff(text[:4000], delimiters=",;\t|") if text.strip() else csv.excel
+        data = list(csv.reader(text.splitlines(), dialect))
+    elif ext in (".xlsx", ".xlsm"):
+        import openpyxl
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        data = [list(r) for r in wb.worksheets[0].iter_rows(values_only=True)]
+    elif ext == ".xls":
+        import xlrd
+        sh = xlrd.open_workbook(str(path)).sheet_by_index(0)
+        data = [[sh.cell_value(r, c) for c in range(sh.ncols)] for r in range(sh.nrows)]
+    elif ext == ".dbf":
+        from dbfread import DBF
+        t = DBF(str(path), load=True, ignore_missing_memofile=True, encoding="latin-1")
+        data = [list(t.field_names)] + [[rec.get(f) for f in t.field_names] for rec in t]
+    else:
+        raise BusinessError("Unsupported file. Please use Excel (.xlsx / .xls), CSV or DBF.")
+    data = [r for r in data if any(str(c).strip() not in ("", "None") for c in r)]
+    if not data:
+        raise BusinessError("The file is empty.")
+    # header row = first row with at least 2 text cells
+    hi = next((i for i, r in enumerate(data[:10]) if sum(isinstance(c, str) and c.strip() != "" for c in r) >= 2), 0)
+    headers = [str(c).strip() if c is not None else "" for c in data[hi]]
+    return headers, data[hi + 1:]
+
+
+def auto_map(headers, kind):
+    """Guess which file column is which field. Returns {field: column_index}."""
+    norm = [_norm(h) for h in headers]
+    used, out = set(), {}
+    for key, _label, _req in fields_for(kind):
+        cands = SYN.get(key, [key])
+        if kind.startswith("outstanding") and key == "party":
+            cands = SYN["party"]
+        hit = None
+        for c in cands:  # exact first, then contains
+            for i, h in enumerate(norm):
+                if i not in used and h == c:
+                    hit = i; break
+            if hit is not None:
+                break
+        if hit is None:
+            for c in cands:
+                for i, h in enumerate(norm):
+                    if i not in used and h and (c in h) and len(c) > 2:
+                        hit = i; break
+                if hit is not None:
+                    break
+        if hit is not None:
+            out[key] = hit; used.add(hit)
+    return out
+
+
+def _num(v, default=0.0):
+    if v in (None, ""):
+        return default
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = re.sub(r"[^0-9.\-]", "", str(v).replace(",", ""))
+    try:
+        return float(s)
+    except ValueError:
+        return default
+
+
+def _scheme(v):
+    m = re.match(r"\s*(\d+)\s*[+/]\s*(\d+)", str(v or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def _date(v):
+    if isinstance(v, datetime):
+        return v.date().isoformat()
+    if isinstance(v, date):
+        return v.isoformat()
+    s = str(v or "").strip()
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", "%d/%m/%y", "%d-%m-%y", "%d-%b-%Y", "%d %b %Y"):
+        try:
+            return datetime.strptime(s[:11] if "%b" in fmt else s, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def _expiry(v):
+    if isinstance(v, (datetime, date)):
+        return parse_expiry(f"{v.month:02d}/{v.year}")
+    s = str(v or "").strip()
+    d = _date(s) if re.search(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}", s) else None
+    if d:
+        return parse_expiry(f"{d[5:7]}/{d[:4]}")
+    return parse_expiry(s.replace("-", "/").replace(".", "/"))
+
+
+def _get(row, mapping, key):
+    i = mapping.get(key)
+    return row[i] if i is not None and i < len(row) else None
+
+
+def _txt(v):
+    return "" if v is None else (str(int(v)) if isinstance(v, float) and v == int(v) else str(v)).strip()
+
+
+def _prepare(conn, kind, rows, mapping):
+    """Turn raw rows into (status, message, record) tuples. status: ok / dup / warn / error"""
+    out = []
+    for n, row in enumerate(rows, start=2):
+        try:
+            if kind == "items":
+                name = _txt(_get(row, mapping, "name")).upper()
+                if not name:
+                    out.append(("skip", "", None)); continue
+                b, f = _scheme(_get(row, mapping, "scheme"))
+                sch = _txt(_get(row, mapping, "schedule")).upper().replace(" ", "")
+                gst = _num(_get(row, mapping, "gst_rate"), 12)
+                rec = dict(name=name, pack=_txt(_get(row, mapping, "pack")), hsn=_txt(_get(row, mapping, "hsn")),
+                           gst_rate=gst, mrp=_num(_get(row, mapping, "mrp")), sale_rate=_num(_get(row, mapping, "sale_rate")),
+                           pur_rate=_num(_get(row, mapping, "pur_rate")), scheme_buy=b, scheme_free=f,
+                           company=_txt(_get(row, mapping, "company")), schedule=sch if sch in ("H", "H1", "X") else "",
+                           min_stock=int(_num(_get(row, mapping, "min_stock"))), rack=_txt(_get(row, mapping, "rack")))
+                exists = conn.execute("SELECT 1 FROM items WHERE name=?", (name,)).fetchone()
+                out.append(("dup" if exists else ("warn" if gst not in (0, 5, 12, 18, 28) else "ok"),
+                            "Already in software" if exists else (f"Unusual GST {gst:g}%" if gst not in (0, 5, 12, 18, 28) else ""), rec))
+            elif kind in ("customers", "suppliers"):
+                name = _txt(_get(row, mapping, "name")).upper()
+                if not name:
+                    out.append(("skip", "", None)); continue
+                t = "C" if kind == "customers" else "S"
+                gstin = _txt(_get(row, mapping, "gstin")).upper()
+                st = _txt(_get(row, mapping, "state_code")) or (gstin[:2] if len(gstin) == 15 else "33")
+                rec = dict(type=t, name=name, address=_txt(_get(row, mapping, "address")), city=_txt(_get(row, mapping, "city")),
+                           gstin=gstin, phone=_txt(_get(row, mapping, "phone")), dl_no=_txt(_get(row, mapping, "dl_no")),
+                           credit_limit=_num(_get(row, mapping, "credit_limit")), credit_days=int(_num(_get(row, mapping, "credit_days"))),
+                           state_code=st[:2] if st.isdigit() else "33")
+                exists = conn.execute("SELECT 1 FROM parties WHERE type=? AND name=?", (t, name)).fetchone()
+                bad = gstin and len(gstin) != 15
+                out.append(("dup" if exists else "warn" if bad else "ok", "Already in software" if exists else ("GSTIN is not 15 characters" if bad else ""), rec))
+            elif kind == "stock":
+                item = _txt(_get(row, mapping, "item")).upper()
+                batch = _txt(_get(row, mapping, "batch_no")).upper()
+                if not item and not batch:
+                    out.append(("skip", "", None)); continue
+                qty = int(_num(_get(row, mapping, "qty")))
+                if qty <= 0:
+                    out.append(("skip", "", None)); continue
+                if not batch:
+                    out.append(("error", f"Row {n}: {item} has no batch number", None)); continue
+                exp = _expiry(_get(row, mapping, "expiry"))
+                rec = dict(item=item, batch_no=batch, expiry=exp, qty=qty, mrp=_num(_get(row, mapping, "mrp")),
+                           sale_rate=_num(_get(row, mapping, "sale_rate")), pur_rate=_num(_get(row, mapping, "pur_rate")),
+                           gst_rate=_num(_get(row, mapping, "gst_rate"), 12))
+                row_item = conn.execute("SELECT id FROM items WHERE name=?", (item,)).fetchone()
+                dup = row_item and conn.execute("SELECT 1 FROM batches WHERE item_id=? AND batch_no=?", (row_item[0], batch)).fetchone()
+                out.append(("dup" if dup else "warn" if not row_item else "ok", "Batch already exists" if dup else ("New item will be created" if not row_item else ""), rec))
+            else:  # outstanding
+                name = _txt(_get(row, mapping, "party")).upper()
+                amt = _num(_get(row, mapping, "amount"))
+                if not name or amt == 0:
+                    out.append(("skip", "", None)); continue
+                t = "C" if kind == "outstanding_c" else "S"
+                p = conn.execute("SELECT id FROM parties WHERE type=? AND name=?", (t, name)).fetchone()
+                if not p:
+                    out.append(("error", f"Row {n}: party '{name}' not found - import parties first", None)); continue
+                d = _date(_get(row, mapping, "date"))
+                rec = dict(party_id=p[0], bill_no=_txt(_get(row, mapping, "bill_no")) or "OPENING", date=d or today_iso(), amount=abs(amt))
+                out.append(("warn" if not d else "ok", "No bill date; today's date used" if not d else "", rec))
+        except BusinessError as e:
+            out.append(("error", f"Row {n}: {e}", None))
+        except Exception as e:  # unreadable cell etc.
+            out.append(("error", f"Row {n}: {e}", None))
+    return out
+
+
+def analyze(conn, kind, headers, rows, mapping):
+    prep = _prepare(conn, kind, rows, mapping)
+    c = {"ok": 0, "warn": 0, "dup": 0, "error": 0}
+    notes = []
+    for st, msg, _ in prep:
+        if st in c:
+            c[st] += 1
+        if msg and st in ("error", "warn") and len(notes) < 30:
+            notes.append(msg)
+    return {"total": sum(c.values()), **c, "notes": notes}
+
+
+def apply(conn, kind, rows, mapping, update_existing=False, stock_date=None):
+    """Imports everything that is ok/warn in ONE transaction; if anything unexpected fails nothing is saved."""
+    from . import masters, trading, accounts
+    prep = _prepare(conn, kind, rows, mapping)
+    stock_date = stock_date or today_iso()
+    done = skipped = 0
+    failed = []
+    with transaction(conn):
+        for st, msg, rec in prep:
+            if st == "error":
+                skipped += 1
+                failed.append(msg)
+                continue
+            if st == "skip" or (st == "dup" and not update_existing):
+                skipped += st == "dup"
+                continue
+            try:
+                with transaction(conn):  # one bad row never spoils the rest
+                    if _apply_one(conn, kind, st, rec, stock_date, masters, trading, accounts):
+                        done += 1
+                    else:
+                        skipped += 1
+            except BusinessError as e:
+                skipped += 1
+                failed.append(f"{rec.get('name') or rec.get('item') or rec.get('party_id')}: {e}")
+    return {"imported": done, "skipped": skipped, "failed": failed[:50]}
+
+
+def _apply_one(conn, kind, st, rec, stock_date, masters, trading, accounts):
+    if kind == "items":
+        data = dict(rec)
+        data["mfr_id"] = masters.get_or_create_manufacturer(conn, data.pop("company")) if rec["company"] else None
+        if st == "dup":
+            data["id"] = conn.execute("SELECT id FROM items WHERE name=?", (rec["name"],)).fetchone()[0]
+        masters.save_item(conn, data)
+    elif kind in ("customers", "suppliers"):
+        data = dict(rec)
+        if st == "dup":
+            data["id"] = conn.execute("SELECT id FROM parties WHERE type=? AND name=?", (rec["type"], rec["name"])).fetchone()[0]
+        masters.save_party(conn, data)
+    elif kind == "stock":
+        if st == "dup":
+            return False
+        it = conn.execute("SELECT id FROM items WHERE name=?", (rec["item"],)).fetchone()
+        gst = rec["gst_rate"] if rec["gst_rate"] in (0, 5, 12, 18, 28) else 12
+        iid = it[0] if it else masters.save_item(conn, dict(name=rec["item"], gst_rate=gst, mrp=rec["mrp"],
+                                                              sale_rate=rec["sale_rate"], pur_rate=rec["pur_rate"]))
+        trading.add_opening_stock(conn, iid, rec["batch_no"], rec["expiry"][5:7] + "/" + rec["expiry"][2:4], rec["qty"], rec["mrp"], rec["sale_rate"], rec["pur_rate"], stock_date)
+    else:
+        accounts.add_opening_bill(conn, rec["party_id"], rec["bill_no"], rec["date"], rec["amount"])
+    return True
