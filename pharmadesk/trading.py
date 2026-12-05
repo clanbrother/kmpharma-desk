@@ -363,10 +363,10 @@ def create_return(conn, kind: str, party_id, date, lines, reason="", restock=Tru
             gst = ln.get("gst_rate", b["item_gst"])
             c = calc_line(qty, ln["rate"], ln.get("disc_pct") or 0, gst, inter)
             conn.execute(
-                "INSERT INTO return_lines(return_id,item_id,batch_id,qty,rate,disc_pct,gst_rate,taxable,cgst,sgst,igst,amount) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO return_lines(return_id,item_id,batch_id,qty,rate,disc_pct,gst_rate,taxable,cgst,sgst,igst,amount,mrp) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (rid, b["item_id"], b["id"], qty, f2(ln["rate"]), f2(ln.get("disc_pct") or 0), float(gst),
-                 f2(c["taxable"]), f2(c["cgst"]), f2(c["sgst"]), f2(c["igst"]), f2(c["amount"])))
+                 f2(c["taxable"]), f2(c["cgst"]), f2(c["sgst"]), f2(c["igst"]), f2(c["amount"]), f2(ln.get("mrp") or b["mrp"] or 0)))
             if kind == "SR" and restock:
                 if b["expiry"] < date:
                     raise BusinessError(f"{b['name']} batch {b['batch_no']} is expired. Untick 'put back in stock'.")

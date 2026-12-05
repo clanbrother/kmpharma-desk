@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import masters, trading
-from ..core import BusinessError, fmt_expiry, indian
+from ..core import BusinessError, fmt_expiry, indian, month_end_iso, today_iso
 
 GREEN = "#1f6f5c"
 GREEN_DARK = "#17584a"
@@ -370,11 +370,14 @@ class ItemSearch(QLineEdit):
         self.pop.itemClicked.connect(lambda it: self._choose(self.pop.row(it)))
         self.pop.hide()
         self._rows = []
+        self._sel = 0
         self.textEdited.connect(self._search)
+        self.returnPressed.connect(self._enter_fallback)
 
     def _search(self, text):
         if not text.strip():
-            self.pop.hide(); return
+            self._rows = []; self.pop.hide(); return
+        self._sel = 0
         self._rows = trading.search_items(self.conn, text, self.date_getter())
         self.pop.clear()
         for x in self._rows:
@@ -392,28 +395,97 @@ class ItemSearch(QLineEdit):
     def _choose(self, row):
         if 0 <= row < len(self._rows):
             x = self._rows[row]
+            self._rows = []
             self.pop.hide()
             self.clear()
             self.picked.emit(x)
 
+    def _enter_fallback(self):
+        """Enter always picks the highlighted (or first) medicine, even if the list window lost focus."""
+        if self._rows and self.text().strip():
+            self._choose(self._sel)
+
     def keyPressEvent(self, e):
-        if self.pop.isVisible():
-            k = e.key()
-            cur = self.pop.currentRow()
+        k = e.key()
+        if self._rows and self.text().strip():
+            n = len(self._rows)
             if k == Qt.Key_Down:
-                self.pop.setCurrentRow(min(cur + 1, self.pop.count() - 1)); return
+                self._sel = min(self._sel + 1, n - 1); self.pop.setCurrentRow(self._sel)
+                if not self.pop.isVisible():
+                    self._search(self.text()) if False else self.pop.show()
+                return
             if k == Qt.Key_Up:
-                self.pop.setCurrentRow(max(cur - 1, 0)); return
+                self._sel = max(self._sel - 1, 0); self.pop.setCurrentRow(self._sel); return
             if k in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab):
-                self._choose(max(cur, 0)); return
+                self._choose(self._sel); return
             if k == Qt.Key_Escape:
                 self.pop.hide(); return
         super().keyPressEvent(e)
+
+    def event(self, e):
+        # Tab is normally eaten by focus handling; let it pick the medicine too
+        if e.type() == e.Type.KeyPress and e.key() == Qt.Key_Tab and self._rows and self.text().strip():
+            self._choose(self._sel); return True
+        return super().event(e)
 
     def focusOutEvent(self, e):
         if not self.pop.underMouse():
             self.pop.hide()
         super().focusOutEvent(e)
+
+
+class BatchPicker(QDialog):
+    """Large list of every batch of a medicine – ↑ ↓ and Enter to choose. `rows` are batch dicts (qty already adjusted)."""
+
+    def __init__(self, parent, title, rows, allow_new=False):
+        super().__init__(parent)
+        self.rows, self.chosen, self.new = rows, None, False
+        self.setWindowTitle("Choose batch"); self.resize(900, 460)
+        v = QVBoxLayout(self); v.setContentsMargins(20, 16, 20, 16); v.setSpacing(8)
+        v.addWidget(label(title, "h1"))
+        v.addWidget(label("Nearest expiry is first. ↑ ↓ to move, Enter to choose, Esc to cancel.", "muted"))
+        self.t = make_table(["Batch", "Expiry", "Stock", "MRP", "PTR (sale)", "Cost"], [180, 100, 100, 110, 110, 110], stretch=0)
+        today = today_iso()
+        cols = {}
+        for i, b in enumerate(rows):
+            if b["expiry"] < today:
+                cols[i] = QColor(RED)
+            elif b["expiry"] <= month_end_iso(*_plus_months(today, 3)):
+                cols[i] = QColor(AMBER)
+        fill(self.t, [[b["batch_no"], fmt_expiry(b["expiry"]), b["qty"], f"{b['mrp'] or 0:.2f}", f"{b['sale_rate'] or 0:.2f}", f"{b['pur_rate'] or 0:.2f}"] for b in rows],
+             numeric_cols=(2, 3, 4, 5), colors=cols)
+        self.t.setStyleSheet("QTableWidget { font-size: 15px; } QTableWidget::item { padding: 6px; }")
+        self.t.verticalHeader().setDefaultSectionSize(42)
+        v.addWidget(self.t, 1)
+        b = QHBoxLayout()
+        if allow_new:
+            nb = QPushButton("New batch (not in this list)"); nb.clicked.connect(self._new); b.addWidget(nb)
+        b.addStretch(1)
+        c = QPushButton("Cancel"); c.clicked.connect(self.reject)
+        ok = QPushButton("Choose  ↵"); ok.setObjectName("primary"); ok.clicked.connect(self._ok); b.addWidget(c); b.addWidget(ok)
+        v.addLayout(b)
+        self.t.cellDoubleClicked.connect(lambda *_: self._ok())
+        if rows:
+            self.t.selectRow(0)
+        self.t.setFocus()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self._ok(); return
+        super().keyPressEvent(e)
+
+    def _ok(self):
+        r = self.t.currentRow()
+        if 0 <= r < len(self.rows):
+            self.chosen = r; self.accept()
+
+    def _new(self):
+        self.new = True; self.accept()
+
+
+def _plus_months(iso, n):
+    y, m = int(iso[:4]), int(iso[5:7]) + n
+    return y + (m - 1) // 12, (m - 1) % 12 + 1
 
 
 class Page(QWidget):

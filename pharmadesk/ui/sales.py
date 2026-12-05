@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 from .. import accounts, invoice_pdf, mailer, masters, orders, trading
 from ..core import BusinessError, calc_line, eff_disc, fmt_expiry, is_interstate, today_iso
 from .common import (
-    AMBER, GREEN, MUTED, RED, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label,
+    AMBER, GREEN, MUTED, RED, BatchPicker, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label,
     make_table, money, open_file, qdate_to_iso, reveal_file, warn,
 )
 
@@ -50,19 +50,20 @@ class SalesPage(Page):
         self.batch = QComboBox(); self.batch.setMinimumWidth(190)
         self.qty = QSpinBox(); self.qty.setRange(0, 999999); self.qty.setButtonSymbols(QSpinBox.NoButtons)
         self.free = QSpinBox(); self.free.setRange(0, 999999); self.free.setButtonSymbols(QSpinBox.NoButtons)
+        self.mrp = QDoubleSpinBox(); self.mrp.setRange(0, 999999); self.mrp.setDecimals(2); self.mrp.setButtonSymbols(QDoubleSpinBox.NoButtons)
         self.rate = QDoubleSpinBox(); self.rate.setRange(0, 999999); self.rate.setDecimals(2); self.rate.setButtonSymbols(QDoubleSpinBox.NoButtons)
         self.disc = QDoubleSpinBox(); self.disc.setRange(0, 100); self.disc.setDecimals(2); self.disc.setButtonSymbols(QDoubleSpinBox.NoButtons)
         self.add_btn = QPushButton("Add  ↵"); self.add_btn.setObjectName("primary")
-        heads = ["Medicine", "Batch no. (nearest expiry first)", "Qty", "Free", "Rate (PTR)", "Disc %", ""]
-        ws = [self.search, self.batch, self.qty, self.free, self.rate, self.disc, self.add_btn]
+        heads = ["Medicine", "Batch (press Enter to see all)", "Qty", "Free", "MRP", "Rate (PTR)", "Disc %", ""]
+        ws = [self.search, self.batch, self.qty, self.free, self.mrp, self.rate, self.disc, self.add_btn]
         for i, (h, w) in enumerate(zip(heads, ws)):
             ent.addWidget(label(h, "muted"), 0, i); ent.addWidget(w, 1, i)
         ent.setColumnStretch(0, 3); ent.setColumnStretch(1, 2)
         root.addWidget(card(ent))
         self.item_info = QLabel("Tip: type the first 2–3 letters of a medicine, use ↑ ↓ and Enter to pick."); self.item_info.setObjectName("muted"); root.addWidget(self.item_info)
 
-        self.table = make_table(["#", "Medicine", "Batch", "Exp", "Qty", "Free", "Rate", "Disc %", "GST %", "Amount"],
-                                [44, 300, 110, 80, 80, 80, 100, 80, 80, 130], stretch=1)
+        self.table = make_table(["#", "Medicine", "Batch", "Exp", "Qty", "Free", "MRP", "Rate", "Disc %", "GST %", "Amount"],
+                                [44, 280, 110, 80, 70, 70, 90, 90, 70, 70, 120], stretch=1)
         root.addWidget(self.table, 1)
 
         bot = QHBoxLayout(); bot2 = QHBoxLayout()
@@ -88,11 +89,13 @@ class SalesPage(Page):
         self.search.picked.connect(self.pick_item)
         self.batch.currentIndexChanged.connect(self.batch_changed)
         self.batch.activated.connect(self.batch_chosen)
+        QShortcut(QKeySequence("F4"), self.batch, activated=self.choose_batch) if False else None
         self.qty.valueChanged.connect(self.qty_changed)
         self.free.valueChanged.connect(lambda v: None)
         self.free.lineEdit().textEdited.connect(lambda _: setattr(self, "free_touched", True))
         self.qty.lineEdit().returnPressed.connect(lambda: self.free.setFocus() or self.free.selectAll())
-        self.free.lineEdit().returnPressed.connect(lambda: self.rate.setFocus() or self.rate.selectAll())
+        self.free.lineEdit().returnPressed.connect(lambda: self.mrp.setFocus() or self.mrp.selectAll())
+        self.mrp.lineEdit().returnPressed.connect(lambda: self.rate.setFocus() or self.rate.selectAll())
         self.rate.lineEdit().returnPressed.connect(lambda: self.disc.setFocus() or self.disc.selectAll())
         self.disc.lineEdit().returnPressed.connect(self.add_line)
         self.add_btn.clicked.connect(self.add_line)
@@ -108,8 +111,8 @@ class SalesPage(Page):
         self.date.dateChanged.connect(lambda _: self.customer_changed())
         for k in ("F10", "Ctrl+S"):
             QShortcut(QKeySequence(k), self, activated=lambda: self.save(False))
-        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove_line)
-        QShortcut(QKeySequence("Return"), self.table, activated=self.edit_line)
+        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove_line, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence("Return"), self.table, activated=self.edit_line, context=Qt.WidgetWithChildrenShortcut)
 
     # ------------------------------------------------------------ helpers
     def refresh(self):
@@ -172,6 +175,7 @@ class SalesPage(Page):
         bs = self.batches(x["id"], today)
         self.batch.blockSignals(True); self.batch.clear()
         for b in bs:
+            b["qty"] -= self.reserved(b["id"])
             self.batch.addItem(f"{b['batch_no']}  ·  exp {fmt_expiry(b['expiry'])}  ·  qty {b['qty']}  ·  MRP {b['mrp'] or 0:g}", b)
         self.batch.blockSignals(False)
         offer = f"  ·  offer <b style='color:{GREEN}'>{x['offer']}</b>" if x["offer"] else ""
@@ -185,7 +189,19 @@ class SalesPage(Page):
         # ask for the batch: open the list (nearest expiry is pre-selected, Enter accepts it)
         self.batch.setFocus()
         if popup:
-            QTimer.singleShot(0, self.batch.showPopup)
+            QTimer.singleShot(0, self.choose_batch)
+
+    def choose_batch(self):
+        """Big table of every batch of the medicine."""
+        if not self.cur_item or not self.batch.count():
+            return
+        rows = [self.batch.itemData(i) for i in range(self.batch.count())]
+        dlg = BatchPicker(self, f"{self.cur_item['name']} – choose batch", rows)
+        if dlg.exec() and dlg.chosen is not None:
+            self.batch.setCurrentIndex(dlg.chosen)
+            self.batch_chosen()
+        else:
+            self.batch.setFocus()
 
     def batch_chosen(self, *_):
         self.qty.setFocus(); self.qty.selectAll()
@@ -194,6 +210,7 @@ class SalesPage(Page):
         b = self.batch.currentData()
         if b:
             self.rate.setValue(b["sale_rate"] or (self.cur_item or {}).get("item_ptr") or 0)
+            self.mrp.setValue(b["mrp"] or 0)
 
     def qty_changed(self, q):
         if not self.free_touched:
@@ -239,11 +256,12 @@ class SalesPage(Page):
             gst = self.cur_item["gst_rate"]
             c = calc_line(tp, self.rate.value(), self.disc.value(), gst, self.interstate())
             self.lines.append(dict(item_id=self.cur_item["id"], name=self.cur_item["name"], batch_id=b["id"], batch_no=b["batch_no"],
-                                   expiry=b["expiry"], qty=tp, free=tf, rate=self.rate.value(), mrp=b["mrp"], disc=self.disc.value(),
+                                   expiry=b["expiry"], qty=tp, free=tf, rate=self.rate.value(),
+                                   mrp=(self.mrp.value() if b["id"] == chosen["id"] and self.mrp.value() > 0 else b["mrp"]), disc=self.disc.value(),
                                    gst=gst, amount=float(c["amount"])))
         if len(new) > 1:
             self.item_info.setText(f"<span style='color:{AMBER}'>Quantity was split across {len(new)} batches (nearest expiry first).</span>")
-        self.cur_item = None; self.batch.clear(); self.qty.setValue(0); self.free.setValue(0); self.rate.setValue(0); self.disc.setValue(0)
+        self.cur_item = None; self.batch.clear(); self.qty.setValue(0); self.free.setValue(0); self.mrp.setValue(0); self.rate.setValue(0); self.disc.setValue(0)
         self.render(); self.search.setFocus()
 
     def remove_line(self):
@@ -273,7 +291,7 @@ class SalesPage(Page):
         if i >= 0:
             self.batch.setCurrentIndex(i)
         self.free_touched = True
-        self.qty.setValue(l["qty"]); self.free.setValue(l["free"]); self.rate.setValue(l["rate"]); self.disc.setValue(l["disc"])
+        self.qty.setValue(l["qty"]); self.free.setValue(l["free"]); self.mrp.setValue(l.get("mrp") or 0); self.rate.setValue(l["rate"]); self.disc.setValue(l["disc"])
         self.item_info.setText(f"<span style='color:{AMBER}'>Changing <b>{l['name']}</b> – edit the numbers and press Add (↵). It goes back into the bill.</span>")
         self.qty.setFocus(); self.qty.selectAll()
 
@@ -359,9 +377,9 @@ class SalesPage(Page):
         return float(calc_line(l["qty"], l["rate"], eff_disc(l["disc"], self.td.value()), l["gst"], self.interstate())["amount"])
 
     def render(self):
-        rows = [[i + 1, l["name"], l["batch_no"], fmt_expiry(l["expiry"]), l["qty"], l["free"] or "", f"{l['rate']:.2f}",
+        rows = [[i + 1, l["name"], l["batch_no"], fmt_expiry(l["expiry"]), l["qty"], l["free"] or "", f"{(l['mrp'] or 0):.2f}", f"{l['rate']:.2f}",
                  f"{l['disc']:g}" if l["disc"] else "", f"{l['gst']:g}", f"{self.line_amount(l):.2f}"] for i, l in enumerate(self.lines)]
-        fill(self.table, rows, numeric_cols=(0, 4, 5, 6, 7, 8, 9))
+        fill(self.table, rows, numeric_cols=(0, 4, 5, 6, 7, 8, 9, 10))
         self.update_totals()
 
     def bill_t(self):

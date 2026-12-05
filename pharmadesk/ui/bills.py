@@ -177,7 +177,7 @@ class _Tab(Page):
         self.open_btn.clicked.connect(self.open_sel); self.edit_btn.clicked.connect(self.edit_sel)
         self.table.cellDoubleClicked.connect(lambda *_: self.open_sel())
         from PySide6.QtGui import QKeySequence, QShortcut
-        QShortcut(QKeySequence("Return"), self.table, activated=self.open_sel)
+        QShortcut(QKeySequence("Return"), self.table, activated=self.open_sel, context=Qt.WidgetWithChildrenShortcut)
 
     def reset_dates(self):
         a, b = (self.main.fy_dates() if self.main else ("2000-04-01", "2999-12-31"))

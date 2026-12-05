@@ -1,5 +1,5 @@
 """Purchase entry (F3) and returns (F5)."""
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 from .. import masters, orders, trading
 from ..core import BusinessError, fmt_expiry, is_interstate, parse_expiry
 from .common import (
-    AMBER, GREEN, RED, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label, make_table, money,
+    AMBER, GREEN, RED, BatchPicker, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label, make_table, money,
     qdate_to_iso, warn,
 )
 
@@ -91,7 +91,7 @@ class PurchasePage(Page):
         self.rate.valueChanged.connect(self.show_margin); self.ptr.valueChanged.connect(self.show_margin)
         for k in ("F10", "Ctrl+S"):
             QShortcut(QKeySequence(k), self, activated=self.save)
-        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove)
+        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove, context=Qt.WidgetWithChildrenShortcut)
         for a, b in ((self.batch, self.exp), (self.exp, self.qty)):
             a.returnPressed.connect(lambda b=b: b.setFocus())
         for a, b in ((self.qty, self.free), (self.free, self.rate), (self.rate, self.mrp), (self.mrp, self.ptr), (self.ptr, self.disc)):
@@ -114,6 +114,25 @@ class PurchasePage(Page):
         self.mrp.setValue(it["mrp"] or 0); self.ptr.setValue(it["sale_rate"] or 0); self.rate.setValue(last or 0)
         self.hint.setText(f"<b>{x['name']}</b>  ·  last purchase rate {('₹ %.2f' % last) if last else 'none yet'}  ·  stock {x['stock']}")
         self.batch.setFocus()
+        QTimer.singleShot(0, self.existing_batches)
+
+    def existing_batches(self):
+        """Show the batches already in stock; pick one to refill it, or choose New batch."""
+        if not self.cur:
+            return
+        rows = trading.available_batches(self.conn, self.cur["id"], include_empty=True, include_expired=True)
+        if not rows:
+            return
+        dlg = BatchPicker(self, f"{self.cur['name']} – existing batches", rows, allow_new=True)
+        if dlg.exec() and dlg.chosen is not None:
+            b = rows[dlg.chosen]
+            self.batch.setText(b["batch_no"]); self.exp.setText(fmt_expiry(b["expiry"]))
+            self.mrp.setValue(b["mrp"] or 0)
+            if b["sale_rate"]:
+                self.ptr.setValue(b["sale_rate"])
+            self.qty.setFocus()
+        else:
+            self.batch.setFocus()
 
     def show_margin(self):
         if self.cur and self.rate.value() > 0 and self.ptr.value() > 0:
@@ -268,22 +287,23 @@ class ReturnsPage(Page):
         g = QGridLayout()
         self.search = ItemSearch(conn, lambda: qdate_to_iso(self.date.date())); self.search.setMinimumWidth(300)
         self.batch = QComboBox(); self.batch.setMinimumWidth(240)
-        self.qty = _spin(); self.rate = _spin(999999, 2); self.disc = _spin(100, 2)
+        self.qty = _spin(); self.mrp = _spin(999999, 2); self.rate = _spin(999999, 2); self.disc = _spin(100, 2)
         self.add_btn = QPushButton("Add  ↵"); self.add_btn.setObjectName("primary")
-        for i, (h, w) in enumerate([("Medicine", self.search), ("Batch", self.batch), ("Qty", self.qty), ("Rate", self.rate), ("Disc %", self.disc), ("", self.add_btn)]):
+        for i, (h, w) in enumerate([("Medicine", self.search), ("Batch (Enter = all batches)", self.batch), ("Qty", self.qty), ("MRP", self.mrp), ("Rate", self.rate), ("Disc %", self.disc), ("", self.add_btn)]):
             g.addWidget(label(h, "muted"), 0, i); g.addWidget(w, 1, i)
         g.setColumnStretch(0, 3); root.addWidget(card(g))
-        self.table = make_table(["#", "Medicine", "Batch", "Qty", "Rate", "Disc %", "GST %", "Amount"], [36, 300, 100, 60, 80, 60, 60, 100], stretch=1)
+        self.table = make_table(["#", "Medicine", "Batch", "Qty", "MRP", "Rate", "Disc %", "GST %", "Amount"], [36, 280, 100, 60, 80, 80, 60, 60, 100], stretch=1)
         root.addWidget(self.table, 1)
         bot = QHBoxLayout(); self.edit_btn = QPushButton("Change line"); self.del_btn = QPushButton("Remove line  (Del)"); self.del_btn.setObjectName("danger")
         self.totals = QLabel(""); self.save_btn = QPushButton("Save return"); self.save_btn.setObjectName("primary")
         bot.addWidget(self.edit_btn); bot.addWidget(self.del_btn); bot.addStretch(1); bot.addWidget(self.totals); bot.addWidget(self.save_btn); root.addLayout(bot)
         self.kind.currentIndexChanged.connect(self.kind_changed)
         self.search.picked.connect(self.pick); self.add_btn.clicked.connect(self.add_line)
+        self.batch.activated.connect(self.batch_changed)
         self.del_btn.clicked.connect(self.remove); self.save_btn.clicked.connect(self.save)
         self.edit_btn.clicked.connect(self.edit_line)
         self.table.cellDoubleClicked.connect(lambda *_: self.edit_line())
-        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove)
+        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove, context=Qt.WidgetWithChildrenShortcut)
 
     def refresh(self):
         self.party.reload()
@@ -297,12 +317,27 @@ class ReturnsPage(Page):
         self.cur = x
         self.batch.clear()
         for b in trading.available_batches(self.conn, x["id"], include_empty=True, include_expired=True):
-            self.batch.addItem(f"{b['batch_no']}  ·  exp {fmt_expiry(b['expiry'])}  ·  qty {b['qty']}", b)
+            self.batch.addItem(f"{b['batch_no']}  ·  exp {fmt_expiry(b['expiry'])}  ·  qty {b['qty']}  ·  MRP {b['mrp'] or 0:g}", b)
         if self.batch.count() == 0:
             warn(self, "This medicine has no batches yet."); return
-        b = self.batch.currentData()
-        self.rate.setValue((b["sale_rate"] if self.kind.currentData() == "SR" else b["pur_rate"]) or 0)
+        self.batch_changed()
+        QTimer.singleShot(0, self.choose_batch)
+
+    def choose_batch(self):
+        if not self.cur or not self.batch.count():
+            return
+        rows = [self.batch.itemData(i) for i in range(self.batch.count())]
+        dlg = BatchPicker(self, f"{self.cur['name']} – choose batch", rows)
+        if dlg.exec() and dlg.chosen is not None:
+            self.batch.setCurrentIndex(dlg.chosen)
+        self.batch_changed()
         self.qty.setFocus()
+
+    def batch_changed(self, *_):
+        b = self.batch.currentData()
+        if b:
+            self.rate.setValue((b["sale_rate"] if self.kind.currentData() == "SR" else b["pur_rate"]) or 0)
+            self.mrp.setValue(b["mrp"] or 0)
 
     def add_line(self):
         if not self.cur or not self.batch.currentData():
@@ -311,8 +346,8 @@ class ReturnsPage(Page):
             warn(self, "Enter the quantity."); return
         self.lines.append(dict(item_id=self.cur["id"], name=self.cur["name"], batch_id=self.batch.currentData()["id"],
                                batch_no=self.batch.currentData()["batch_no"], qty=self.qty.value(), rate=self.rate.value(),
-                               disc_pct=self.disc.value(), gst_rate=self.cur["gst_rate"]))
-        self.cur = None; self.batch.clear(); self.qty.setValue(0); self.rate.setValue(0); self.disc.setValue(0)
+                               disc_pct=self.disc.value(), gst_rate=self.cur["gst_rate"], mrp=self.mrp.value()))
+        self.cur = None; self.batch.clear(); self.qty.setValue(0); self.mrp.setValue(0); self.rate.setValue(0); self.disc.setValue(0)
         self.render(); self.search.setFocus()
 
     def remove(self):
@@ -332,7 +367,7 @@ class ReturnsPage(Page):
         for k in range(self.batch.count()):
             if self.batch.itemData(k)["id"] == l["batch_id"]:
                 self.batch.setCurrentIndex(k)
-        self.qty.setValue(l["qty"]); self.rate.setValue(l["rate"]); self.disc.setValue(l["disc_pct"])
+        self.qty.setValue(l["qty"]); self.mrp.setValue(l.get("mrp") or 0); self.rate.setValue(l["rate"]); self.disc.setValue(l["disc_pct"])
         self.qty.setFocus(); self.qty.selectAll()
 
     def load_return(self, return_id):
@@ -347,7 +382,7 @@ class ReturnsPage(Page):
         self.restock.setChecked(bool(r["restock"])); self.reason.setText(r["reason"] or "")
         self.date.setDate(QDate.fromString(r["date"], "yyyy-MM-dd"))
         self.lines = [dict(item_id=l["item_id"], name=l["item"], batch_id=l["batch_id"], batch_no=l["batch_no"], qty=l["qty"], rate=l["rate"],
-                           disc_pct=l["disc_pct"], gst_rate=l["gst_rate"]) for l in r["lines"]]
+                           disc_pct=l["disc_pct"], gst_rate=l["gst_rate"], mrp=l.get("mrp") or 0) for l in r["lines"]]
         self.banner.setText(f"✎ <b>Editing return {r['doc_no']}</b> – change, add or remove medicines, then Save. &nbsp; <a href='#'>Cancel editing</a>")
         self.banner.show()
         self.save_btn.setText("Save changes")
@@ -362,9 +397,9 @@ class ReturnsPage(Page):
         return bool(pid) and is_interstate(masters.get_company(self.conn)["state_code"], masters.get_party(self.conn, pid)["state_code"])
 
     def render(self):
-        rows = [[i, l["name"], l["batch_no"], l["qty"], f"{l['rate']:.2f}", f"{l['disc_pct']:g}" if l["disc_pct"] else "", f"{l['gst_rate']:g}",
+        rows = [[i, l["name"], l["batch_no"], l["qty"], f"{(l.get('mrp') or 0):.2f}", f"{l['rate']:.2f}", f"{l['disc_pct']:g}" if l["disc_pct"] else "", f"{l['gst_rate']:g}",
                  money(trading.preview_totals([l], self._inter())["total"])] for i, l in enumerate(self.lines, 1)]
-        fill(self.table, rows, numeric_cols=(0, 3, 4, 5, 6, 7))
+        fill(self.table, rows, numeric_cols=(0, 3, 4, 5, 6, 7, 8))
         self.totals.setText(f"<span style='font-size:20px'><b>₹ {money(trading.preview_totals(self.lines, self._inter())['total'])}</b></span>" if self.lines else "")
 
     def save(self):

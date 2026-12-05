@@ -208,6 +208,7 @@ MIGRATIONS: list = [
         batch_id INTEGER, qty INTEGER NOT NULL, free_qty INTEGER DEFAULT 0, rate REAL DEFAULT 0, disc_pct REAL DEFAULT 0,
         gst_rate REAL DEFAULT 12, taxable REAL DEFAULT 0, cgst REAL DEFAULT 0, sgst REAL DEFAULT 0, igst REAL DEFAULT 0, amount REAL DEFAULT 0)""",
     "CREATE INDEX IF NOT EXISTS ix_ol_order ON order_lines(order_id)",
+    "ALTER TABLE return_lines ADD COLUMN mrp REAL DEFAULT 0",
 ]
 
 
