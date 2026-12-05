@@ -1,5 +1,5 @@
 """Purchase entry (F3) and returns (F5)."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
@@ -9,9 +9,16 @@ from PySide6.QtWidgets import (
 from .. import masters, trading
 from ..core import BusinessError, fmt_expiry, is_interstate, parse_expiry
 from .common import (
-    AMBER, GREEN, RED, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, label, make_table, money,
+    AMBER, GREEN, RED, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label, make_table, money,
     qdate_to_iso, warn,
 )
+
+
+def _banner():
+    b = QLabel(""); b.setTextFormat(Qt.RichText)
+    b.setStyleSheet(f"background:#fff4d6; border:1px solid {AMBER}; border-radius:8px; padding:8px 12px;")
+    b.hide()
+    return b
 
 
 def _spin(maxv=999999, dec=0):
@@ -26,8 +33,11 @@ class PurchasePage(Page):
     def __init__(self, conn, main=None):
         super().__init__(conn, main)
         self.lines, self.cur = [], None
+        self.editing = None
         root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24); root.setSpacing(14)
         root.addLayout(self.title_bar("Purchase entry", "Enter the supplier's bill. Stock is added batch-wise."))
+        self.banner = _banner(); root.addWidget(self.banner)
+        self.banner.linkActivated.connect(lambda _: self.stop_editing())
         top = QHBoxLayout()
         self.supplier = PartyCombo(conn, "S"); self.supplier.setMinimumWidth(320)
         self.bill_no = QLineEdit(); self.bill_no.setPlaceholderText("Supplier bill no")
@@ -57,8 +67,9 @@ class PurchasePage(Page):
                                 [36, 280, 90, 60, 60, 60, 80, 80, 80, 60, 60, 100], stretch=1)
         root.addWidget(self.table, 1)
         bot = QHBoxLayout()
+        self.edit_btn = QPushButton("Change line")
         self.del_btn = QPushButton("Remove line  (Del)"); self.del_btn.setObjectName("danger")
-        bot.addWidget(self.del_btn); bot.addStretch(1)
+        bot.addWidget(self.edit_btn); bot.addWidget(self.del_btn); bot.addStretch(1)
         self.totals = QLabel(""); bot.addWidget(self.totals)
         self.save_btn = QPushButton("Save purchase  (F10)"); self.save_btn.setObjectName("primary")
         bot.addWidget(self.save_btn); root.addLayout(bot)
@@ -67,6 +78,8 @@ class PurchasePage(Page):
         self.disc.lineEdit().returnPressed.connect(self.add_line)
         self.add_btn.clicked.connect(self.add_line)
         self.del_btn.clicked.connect(self.remove)
+        self.edit_btn.clicked.connect(self.edit_line)
+        self.table.cellDoubleClicked.connect(lambda *_: self.edit_line())
         self.save_btn.clicked.connect(self.save)
         self.rate.valueChanged.connect(self.show_margin); self.ptr.valueChanged.connect(self.show_margin)
         for k in ("F10", "Ctrl+S"):
@@ -126,6 +139,41 @@ class PurchasePage(Page):
         r = self.table.currentRow()
         if 0 <= r < len(self.lines):
             del self.lines[r]; self.render()
+        else:
+            info(self, "Click the line you want to remove first.")
+
+    def edit_line(self):
+        r = self.table.currentRow()
+        if not (0 <= r < len(self.lines)):
+            info(self, "Click the line you want to change first (or double-click it)."); return
+        l = self.lines.pop(r); self.render()
+        it = masters.get_item(self.conn, l["item_id"])
+        self.cur = dict(it, stock=0)
+        self.search.setText(l["name"])
+        self.batch.setText(l["batch_no"]); self.exp.setText(fmt_expiry(l["expiry"]))
+        self.qty.setValue(l["qty"]); self.free.setValue(l["free_qty"]); self.rate.setValue(l["rate"]); self.mrp.setValue(l["mrp"])
+        self.ptr.setValue(l["sale_rate"]); self.disc.setValue(l["disc_pct"]); self.gst.setCurrentText(f"{l['gst_rate']:g}")
+        self.hint.setText(f"<span style='color:{AMBER}'>Changing <b>{l['name']}</b> – edit the numbers and press Add (↵).</span>")
+        self.qty.setFocus(); self.qty.selectAll()
+
+    def load_bill(self, bill_id):
+        b = trading.get_purchase(self.conn, bill_id)
+        if b["status"] != "ACTIVE" or b.get("historical"):
+            warn(self, "This purchase cannot be edited."); return
+        self.editing = bill_id
+        self.supplier.reload(); self.supplier.set_party(b["supplier_id"])
+        self.bill_no.setText(b["bill_no"]); self.date.setDate(QDate.fromString(b["date"], "yyyy-MM-dd")); self.bill_total.setValue(0)
+        self.lines = [dict(item_id=l["item_id"], name=l["item"], batch_no=l["batch_no"], expiry=l["expiry"], qty=l["qty"], free_qty=l["free_qty"],
+                           rate=l["rate"], mrp=l["mrp"], sale_rate=l["sale_rate"] or 0, disc_pct=l["disc_pct"], gst_rate=l["gst_rate"]) for l in b["lines"]]
+        self.banner.setText(f"✎ <b>Editing purchase {b['entry_no']}</b> (supplier bill {b['bill_no']}) – change, add or remove medicines, then Save. "
+                            f"&nbsp; <a href='#'>Cancel editing</a>")
+        self.banner.show()
+        self.save_btn.setText("Save changes  (F10)")
+        self.render()
+
+    def stop_editing(self):
+        self.editing = None; self.banner.hide(); self.save_btn.setText("Save purchase  (F10)")
+        self.lines = []; self.bill_no.clear(); self.bill_total.setValue(0); self.search.clear(); self.render()
 
     def render(self):
         rows = []
@@ -156,10 +204,15 @@ class PurchasePage(Page):
         if self.bill_total.value() and abs(self.bill_total.value() - float(t["total"])) > 1:
             if not ask(self, f"Your total ₹ {money(t['total'])} differs from the supplier's bill ₹ {self.bill_total.value():,.2f}.\n\nSave anyway?", "Totals differ", "Save anyway", "Go back"):
                 return
-        ok, bid = guard(self, trading.create_purchase, self.conn, sid, self.bill_no.text(), qdate_to_iso(self.date.date()), self.lines)
+        if self.editing:
+            ok, bid = guard(self, trading.edit_purchase, self.conn, self.editing, sid, self.bill_no.text(), qdate_to_iso(self.date.date()), self.lines)
+        else:
+            ok, bid = guard(self, trading.create_purchase, self.conn, sid, self.bill_no.text(), qdate_to_iso(self.date.date()), self.lines)
         if ok:
             if self.main:
-                self.main.toast(f"Purchase saved  ·  ₹ {money(t['total'])}")
+                self.main.toast(f"Purchase {'updated' if self.editing else 'saved'}  ·  ₹ {money(t['total'])}")
+            if self.editing:
+                self.stop_editing()
             self.lines = []; self.bill_no.clear(); self.bill_total.setValue(0); self.render(); self.search.setFocus()
 
 
@@ -167,8 +220,11 @@ class ReturnsPage(Page):
     def __init__(self, conn, main=None):
         super().__init__(conn, main)
         self.lines, self.cur = [], None
+        self.editing = None
         root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24); root.setSpacing(14)
         root.addLayout(self.title_bar("Returns", "Customer returns to us (credit note) or our returns to a supplier (debit note)."))
+        self.banner = _banner(); root.addWidget(self.banner)
+        self.banner.linkActivated.connect(lambda _: self.stop_editing())
         top = QHBoxLayout()
         self.kind = QComboBox(); self.kind.addItem("Customer return (sales return)", "SR"); self.kind.addItem("Return to supplier (purchase return)", "PR")
         self.party = PartyCombo(conn, "C"); self.party.setMinimumWidth(300)
@@ -187,12 +243,15 @@ class ReturnsPage(Page):
         g.setColumnStretch(0, 3); root.addWidget(card(g))
         self.table = make_table(["#", "Medicine", "Batch", "Qty", "Rate", "Disc %", "GST %", "Amount"], [36, 300, 100, 60, 80, 60, 60, 100], stretch=1)
         root.addWidget(self.table, 1)
-        bot = QHBoxLayout(); self.del_btn = QPushButton("Remove line"); self.del_btn.setObjectName("danger")
+        bot = QHBoxLayout(); self.edit_btn = QPushButton("Change line"); self.del_btn = QPushButton("Remove line  (Del)"); self.del_btn.setObjectName("danger")
         self.totals = QLabel(""); self.save_btn = QPushButton("Save return"); self.save_btn.setObjectName("primary")
-        bot.addWidget(self.del_btn); bot.addStretch(1); bot.addWidget(self.totals); bot.addWidget(self.save_btn); root.addLayout(bot)
+        bot.addWidget(self.edit_btn); bot.addWidget(self.del_btn); bot.addStretch(1); bot.addWidget(self.totals); bot.addWidget(self.save_btn); root.addLayout(bot)
         self.kind.currentIndexChanged.connect(self.kind_changed)
         self.search.picked.connect(self.pick); self.add_btn.clicked.connect(self.add_line)
         self.del_btn.clicked.connect(self.remove); self.save_btn.clicked.connect(self.save)
+        self.edit_btn.clicked.connect(self.edit_line)
+        self.table.cellDoubleClicked.connect(lambda *_: self.edit_line())
+        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove)
 
     def refresh(self):
         self.party.reload()
@@ -228,6 +287,43 @@ class ReturnsPage(Page):
         r = self.table.currentRow()
         if 0 <= r < len(self.lines):
             del self.lines[r]; self.render()
+        else:
+            info(self, "Click the line you want to remove first.")
+
+    def edit_line(self):
+        r = self.table.currentRow()
+        if not (0 <= r < len(self.lines)):
+            info(self, "Click the line you want to change first (or double-click it)."); return
+        l = self.lines.pop(r); self.render()
+        self.search.setText(l["name"])
+        self.pick(dict(masters.get_item(self.conn, l["item_id"]), stock=0))
+        for k in range(self.batch.count()):
+            if self.batch.itemData(k)["id"] == l["batch_id"]:
+                self.batch.setCurrentIndex(k)
+        self.qty.setValue(l["qty"]); self.rate.setValue(l["rate"]); self.disc.setValue(l["disc_pct"])
+        self.qty.setFocus(); self.qty.selectAll()
+
+    def load_return(self, return_id):
+        r = trading.get_return(self.conn, return_id)
+        if r["status"] != "ACTIVE" or r.get("historical"):
+            warn(self, "This return cannot be edited."); return
+        self.editing = return_id
+        self.kind.blockSignals(True); self.kind.setCurrentIndex(self.kind.findData(r["kind"])); self.kind.blockSignals(False)
+        self.kind.setEnabled(False)
+        self.party.ptype = "C" if r["kind"] == "SR" else "S"
+        self.party.reload(); self.party.set_party(r["party_id"]); self.restock.setVisible(r["kind"] == "SR")
+        self.restock.setChecked(bool(r["restock"])); self.reason.setText(r["reason"] or "")
+        self.date.setDate(QDate.fromString(r["date"], "yyyy-MM-dd"))
+        self.lines = [dict(item_id=l["item_id"], name=l["item"], batch_id=l["batch_id"], batch_no=l["batch_no"], qty=l["qty"], rate=l["rate"],
+                           disc_pct=l["disc_pct"], gst_rate=l["gst_rate"]) for l in r["lines"]]
+        self.banner.setText(f"✎ <b>Editing return {r['doc_no']}</b> – change, add or remove medicines, then Save. &nbsp; <a href='#'>Cancel editing</a>")
+        self.banner.show()
+        self.save_btn.setText("Save changes")
+        self.render()
+
+    def stop_editing(self):
+        self.editing = None; self.banner.hide(); self.kind.setEnabled(True); self.save_btn.setText("Save return")
+        self.lines = []; self.reason.clear(); self.search.clear(); self.render()
 
     def _inter(self):
         pid = self.party.party_id()
@@ -243,9 +339,17 @@ class ReturnsPage(Page):
         pid = self.party.party_id()
         if not pid:
             warn(self, "Choose the party."); return
-        ok, rid = guard(self, trading.create_return, self.conn, self.kind.currentData(), pid, qdate_to_iso(self.date.date()), self.lines,
-                        self.reason.text(), self.restock.isChecked())
+        if not self.lines:
+            warn(self, "Add at least one medicine."); return
+        if self.editing:
+            ok, rid = guard(self, trading.edit_return, self.conn, self.editing, pid, qdate_to_iso(self.date.date()), self.lines,
+                            self.reason.text(), self.restock.isChecked())
+        else:
+            ok, rid = guard(self, trading.create_return, self.conn, self.kind.currentData(), pid, qdate_to_iso(self.date.date()), self.lines,
+                            self.reason.text(), self.restock.isChecked())
         if ok:
             if self.main:
-                self.main.toast("Return saved")
+                self.main.toast("Return updated" if self.editing else "Return saved")
+            if self.editing:
+                self.stop_editing()
             self.lines = []; self.reason.clear(); self.render()

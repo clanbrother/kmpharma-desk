@@ -152,3 +152,33 @@ def test_new_fields_and_archive(tmp_path):
     assert shakthi_import.has_business_data(conn)
     shakthi_import.reset_business_data(conn)
     assert not shakthi_import.has_business_data(conn)
+
+def test_edit_documents(conn):
+    from pharmadesk import backup
+    cust, sup, item = mk(conn)
+    pb = trading.create_purchase(conn, sup, "B9", "2026-12-01", [dict(item_id=item, batch_no="e1", expiry="03/28", qty=100, rate=20, mrp=40, sale_rate=25)])
+    b = trading.available_batches(conn, item, "2026-12-05")[0]
+    inv = trading.create_sale(conn, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=10, rate=25)], pay_mode="CASH")
+    no = trading.get_invoice(conn, inv)["inv_no"]
+    inv2 = trading.edit_sale(conn, inv, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=30, rate=25)], pay_mode="CREDIT")
+    i2 = trading.get_invoice(conn, inv2)
+    assert i2["inv_no"] == no and i2["lines"][0]["qty"] == 30
+    assert trading.available_batches(conn, item)[0]["qty"] == 70
+    assert accounts.party_balance(conn, cust) == i2["total"]
+    with pytest.raises(BusinessError):   # 30 already sold, cannot cut to 10
+        trading.edit_purchase(conn, pb, sup, "B9", "2026-12-01", [dict(item_id=item, batch_no="e1", expiry="03/28", qty=10, rate=20, mrp=40, sale_rate=25)])
+    assert trading.available_batches(conn, item)[0]["qty"] == 70
+    trading.edit_purchase(conn, pb, sup, "B9", "2026-12-01", [dict(item_id=item, batch_no="e1", expiry="03/28", qty=120, rate=20, mrp=40, sale_rate=25)])
+    assert trading.available_batches(conn, item)[0]["qty"] == 90
+    pbx = trading.create_purchase(conn, sup, "B10", "2026-12-02", [dict(item_id=item, batch_no="e2", expiry="03/28", qty=20, rate=20, mrp=40, sale_rate=25)])
+    trading.edit_purchase(conn, pbx, sup, "B10", "2026-12-02", [dict(item_id=item, batch_no="e2", expiry="03/28", qty=40, rate=20, mrp=40, sale_rate=25)])
+    assert sum(x["qty"] for x in trading.available_batches(conn, item)) == 130
+    r = trading.create_return(conn, "SR", cust, "2026-12-06", [dict(item_id=item, batch_id=b["id"], qty=2, rate=25)])
+    rno = conn.execute("SELECT doc_no FROM returns WHERE id=?", (r,)).fetchone()[0]
+    r2 = trading.edit_return(conn, r, cust, "2026-12-06", [dict(item_id=item, batch_id=b["id"], qty=5, rate=25)])
+    assert conn.execute("SELECT doc_no FROM returns WHERE id=?", (r2,)).fetchone()[0] == rno
+    assert sum(x["qty"] for x in trading.available_batches(conn, item)) == 135
+    assert not backup.integrity_report(conn)
+    conn.execute("UPDATE sales_invoices SET historical=1 WHERE id=?", (inv2,))
+    with pytest.raises(BusinessError):
+        trading.edit_sale(conn, inv2, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=1, rate=25)])

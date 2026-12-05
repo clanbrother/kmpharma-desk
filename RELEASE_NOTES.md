@@ -1,1 +1,1 @@
-Shakthi import shows a progress bar, stage names and a running timer; errors are shown clearly.
+Saved bills: find, open, edit, cancel and reprint any sale, purchase or return (new "Saved bills" screen, F9). Medicine lines can now be changed or removed while billing. Double-click any line in Reports to see the whole bill.

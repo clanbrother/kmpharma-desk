@@ -176,7 +176,7 @@ def adjust_stock(conn, batch_id: int, delta: int, reason: str, date: str = None)
 # ------------------------------------------------------------ purchase
 
 
-def create_purchase(conn, supplier_id, bill_no, date, lines, narration=""):
+def create_purchase(conn, supplier_id, bill_no, date, lines, narration="", number=None, ignore_id=None):
     """lines: item_id, batch_no, expiry (MM/YY text or ISO), qty, free_qty, rate, mrp, sale_rate, disc_pct, gst_rate"""
     if not lines:
         raise BusinessError("Add at least one item.")
@@ -185,12 +185,12 @@ def create_purchase(conn, supplier_id, bill_no, date, lines, narration=""):
     with transaction(conn):
         sup = _party(conn, supplier_id, "S")
         dup = conn.execute(
-            "SELECT entry_no FROM purchase_bills WHERE supplier_id=? AND bill_no=? AND status='ACTIVE'",
-            (supplier_id, bill_no.strip())).fetchone()
+            "SELECT entry_no FROM purchase_bills WHERE supplier_id=? AND bill_no=? AND status='ACTIVE' AND id<>?",
+            (supplier_id, bill_no.strip(), ignore_id or 0)).fetchone()
         if dup:
             raise BusinessError(f"Bill {bill_no} from this supplier is already entered as {dup['entry_no']}.")
         inter = is_interstate(_company(conn)["state_code"], sup["state_code"])
-        entry_no = next_number(conn, "P", date)
+        entry_no = number or next_number(conn, "P", date)
         bid = conn.execute(
             "INSERT INTO purchase_bills(entry_no,bill_no,date,supplier_id,interstate,narration) VALUES(?,?,?,?,?,?)",
             (entry_no, bill_no.strip(), date, supplier_id, int(inter), narration)).lastrowid
@@ -263,14 +263,14 @@ def credit_check(conn, customer_id: int, new_amount) -> dict:
     return {"balance": bal, "limit": limit, "after": after, "exceeded": bool(limit and after > limit)}
 
 
-def create_sale(conn, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration=""):
+def create_sale(conn, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", number=None):
     """lines: item_id, batch_id, qty, free_qty, rate, mrp, disc_pct, gst_rate (optional)"""
     if not lines:
         raise BusinessError("Add at least one item.")
     with transaction(conn):
         cust = _party(conn, customer_id, "C")
         inter = is_interstate(_company(conn)["state_code"], cust["state_code"])
-        inv_no = next_number(conn, "S", date)
+        inv_no = number or next_number(conn, "S", date)
         inv_id = conn.execute(
             "INSERT INTO sales_invoices(inv_no,date,customer_id,salesman_id,pay_mode,interstate,narration) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -334,7 +334,7 @@ def cancel_sale(conn, inv_id: int, reason: str = ""):
 # ------------------------------------------------------------ returns
 
 
-def create_return(conn, kind: str, party_id, date, lines, reason="", restock=True):
+def create_return(conn, kind: str, party_id, date, lines, reason="", restock=True, number=None):
     """kind SR = customer returns goods to us; PR = we return goods to a supplier.
     lines: item_id, batch_id, qty, rate, disc_pct, gst_rate (optional)"""
     if kind not in ("SR", "PR"):
@@ -344,7 +344,7 @@ def create_return(conn, kind: str, party_id, date, lines, reason="", restock=Tru
     with transaction(conn):
         party = _party(conn, party_id, "C" if kind == "SR" else "S")
         inter = is_interstate(_company(conn)["state_code"], party["state_code"])
-        doc_no = next_number(conn, kind, date)
+        doc_no = number or next_number(conn, kind, date)
         rid = conn.execute(
             "INSERT INTO returns(kind,doc_no,date,party_id,interstate,restock,reason) VALUES(?,?,?,?,?,?,?)",
             (kind, doc_no, date, party_id, int(inter), int(bool(restock)), reason)).lastrowid
@@ -419,3 +419,81 @@ def get_invoice(conn, inv_id: int) -> dict:
     d = dict(inv)
     d["lines"] = [dict(x) for x in lines]
     return d
+
+
+def get_purchase(conn, bill_id: int) -> dict:
+    b = conn.execute("SELECT b.*, p.name AS party_name FROM purchase_bills b JOIN parties p ON p.id=b.supplier_id WHERE b.id=?", (bill_id,)).fetchone()
+    if not b:
+        raise BusinessError("Purchase not found.")
+    d = dict(b)
+    d["lines"] = [dict(x) for x in conn.execute(
+        "SELECT l.*, i.name AS item, i.pack, bt.batch_no, bt.expiry, bt.sale_rate FROM purchase_lines l JOIN items i ON i.id=l.item_id "
+        "JOIN batches bt ON bt.id=l.batch_id WHERE l.bill_id=? ORDER BY l.id", (bill_id,))]
+    return d
+
+
+def get_return(conn, return_id: int) -> dict:
+    r = conn.execute("SELECT r.*, p.name AS party_name FROM returns r JOIN parties p ON p.id=r.party_id WHERE r.id=?", (return_id,)).fetchone()
+    if not r:
+        raise BusinessError("Return not found.")
+    d = dict(r)
+    d["lines"] = [dict(x) for x in conn.execute(
+        "SELECT l.*, i.name AS item, bt.batch_no, bt.expiry FROM return_lines l JOIN items i ON i.id=l.item_id "
+        "JOIN batches bt ON bt.id=l.batch_id WHERE l.return_id=? ORDER BY l.id", (return_id,))]
+    return d
+
+
+# ------------------------------------------------------------ editing saved documents
+
+
+def _editable(conn, table, doc_id, label):
+    r = conn.execute(f"SELECT * FROM {table} WHERE id=?", (doc_id,)).fetchone()
+    if not r:
+        raise BusinessError(f"{label} not found.")
+    if r["status"] != "ACTIVE":
+        raise BusinessError(f"This {label.lower()} is cancelled and cannot be edited.")
+    if r["historical"]:
+        raise BusinessError(f"This {label.lower()} was imported from Shakthi and is view-only. "
+                            "Make a correction with a return or a new entry instead.")
+    return r
+
+
+def edit_sale(conn, inv_id, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration=""):
+    """Replace a saved invoice: old one is cancelled (stock restored), a new one is saved under the SAME number."""
+    with transaction(conn):
+        old = _editable(conn, "sales_invoices", inv_id, "Invoice")
+        cancel_sale(conn, inv_id, "Edited")
+        conn.execute("UPDATE sales_invoices SET inv_no=? WHERE id=?", (f"{old['inv_no']}~edited{inv_id}", inv_id))
+        new_id = create_sale(conn, customer_id, date, lines, salesman_id, pay_mode, narration, number=old["inv_no"])
+        audit(conn, "sale_edit", old["inv_no"])
+    return new_id
+
+
+def edit_purchase(conn, bill_id, supplier_id, bill_no, date, lines, narration=""):
+    with transaction(conn):
+        old = _editable(conn, "purchase_bills", bill_id, "Purchase")
+        batch_ids = [r[0] for r in conn.execute("SELECT DISTINCT batch_id FROM purchase_lines WHERE bill_id=?", (bill_id,))]
+        pad = 10 ** 7   # stock may dip while the old lines come out and the new ones go in; settle up at the end
+        for b in batch_ids:
+            _add_stock(conn, b, pad)
+        cancel_purchase(conn, bill_id, "Edited")
+        conn.execute("UPDATE purchase_bills SET entry_no=? WHERE id=?", (f"{old['entry_no']}~edited{bill_id}", bill_id))
+        new_id = create_purchase(conn, supplier_id, bill_no, date, lines, narration, number=old["entry_no"], ignore_id=bill_id)
+        for b in batch_ids:
+            row = conn.execute("SELECT b.qty, b.batch_no, i.name FROM batches b JOIN items i ON i.id=b.item_id WHERE b.id=?", (b,)).fetchone()
+            if row["qty"] < pad:
+                raise BusinessError(f"Some of {row['name']} (batch {row['batch_no']}) has already been sold, so this purchase cannot be "
+                                    f"reduced that far (short by {pad - row['qty']}). Keep at least the quantity already sold.")
+            _take_stock(conn, b, pad)
+        audit(conn, "purchase_edit", old["entry_no"])
+    return new_id
+
+
+def edit_return(conn, return_id, party_id, date, lines, reason="", restock=True):
+    with transaction(conn):
+        old = _editable(conn, "returns", return_id, "Return")
+        cancel_return(conn, return_id)
+        conn.execute("UPDATE returns SET doc_no=? WHERE id=?", (f"{old['doc_no']}~edited{return_id}", return_id))
+        new_id = create_return(conn, old["kind"], party_id, date, lines, reason, restock, number=old["doc_no"])
+        audit(conn, "return_edit", old["doc_no"])
+    return new_id

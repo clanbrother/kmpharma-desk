@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, APP_VERSION, auth, backup, masters, updater
 from .common import GREEN, Page, label, warn
+from .bills import BillsPage
 from .masters import MastersPage
 from .purchase import PurchasePage, ReturnsPage
 from .receipts import ReceiptsPage
@@ -47,7 +48,7 @@ class LoginDialog(QDialog):
 
 
 NAV = [("Dashboard", DashboardPage, ""), ("Sales", SalesPage, "F2"), ("Purchase", PurchasePage, "F3"), ("Returns", ReturnsPage, "F5"),
-       ("Receipts & Payments", ReceiptsPage, "F4"), ("Stock & Expiry", StockPage, "F6"), ("Reports", ReportsPage, "F7"),
+       ("Saved bills", BillsPage, "F9"), ("Receipts & Payments", ReceiptsPage, "F4"), ("Stock & Expiry", StockPage, "F6"), ("Reports", ReportsPage, "F7"),
        ("Masters", MastersPage, "F8"), ("Settings", SettingsPage, "")]
 
 
@@ -177,6 +178,13 @@ class MainWindow(QMainWindow):
             self.fy_choice = pick.data(); self._set_fy_text()
             self.toast("Showing " + ("all years" if self.fy_choice == "all" else f"FY 20{self.fy_choice[:2]}-{self.fy_choice[3:]}"))
             self.reload_all()
+
+    def edit_document(self, kind, doc_id):
+        """Open a saved bill for changes on its entry screen."""
+        idx = {"S": 1, "P": 2, "R": 3}[kind]
+        self.go(idx)
+        page = self.pages[idx]
+        getattr(page, {"S": "load_invoice", "P": "load_bill", "R": "load_return"}[kind])(doc_id)
 
     def toast(self, text):
         self.statusBar().showMessage("✔ " + text, 6000)

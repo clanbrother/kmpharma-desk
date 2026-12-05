@@ -16,7 +16,7 @@ def _dated(cur):
 
 def sales_register(conn, d1, d2, customer_id=None, salesman_id=None):
     q = ("SELECT s.date, s.inv_no, p.name, s.pay_mode, s.taxable, s.cgst+s.sgst+s.igst, s.round_off, s.total, s.status "
-         "FROM sales_invoices s JOIN parties p ON p.id=s.customer_id WHERE s.date BETWEEN ? AND ?")
+         "FROM sales_invoices s JOIN parties p ON p.id=s.customer_id WHERE s.date BETWEEN ? AND ? AND s.inv_no NOT LIKE '%~edited%'")
     a = [d1, d2]
     if customer_id:
         q += " AND s.customer_id=?"; a.append(customer_id)
@@ -30,7 +30,7 @@ def sales_register(conn, d1, d2, customer_id=None, salesman_id=None):
 
 def purchase_register(conn, d1, d2, supplier_id=None):
     q = ("SELECT b.date, b.entry_no, b.bill_no, p.name, b.taxable, b.cgst+b.sgst+b.igst, b.round_off, b.total, b.status "
-         "FROM purchase_bills b JOIN parties p ON p.id=b.supplier_id WHERE b.date BETWEEN ? AND ?")
+         "FROM purchase_bills b JOIN parties p ON p.id=b.supplier_id WHERE b.date BETWEEN ? AND ? AND b.entry_no NOT LIKE '%~edited%'")
     a = [d1, d2]
     if supplier_id:
         q += " AND b.supplier_id=?"; a.append(supplier_id)

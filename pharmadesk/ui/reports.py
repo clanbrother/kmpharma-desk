@@ -46,7 +46,20 @@ class ReportsPage(Page):
         root.addLayout(right, 1)
         self.list.currentRowChanged.connect(self.pick); self.go.clicked.connect(self.run)
         self.b_xlsx.clicked.connect(lambda: self.export("xlsx")); self.b_pdf.clicked.connect(lambda: self.export("pdf"))
+        self.table.cellDoubleClicked.connect(self.open_row)
         self.list.setCurrentRow(0)
+
+    def open_row(self, r, _c=0):
+        """Double-click a line (invoice, purchase, ledger entry…) to see the whole bill."""
+        from .bills import find_doc_by_no, show_document
+        for c in range(self.table.columnCount()):
+            it = self.table.item(r, c)
+            hit = find_doc_by_no(self.conn, it.text()) if it and it.text() else None
+            if hit:
+                if show_document(self, self.conn, hit[0], hit[1], self.main):
+                    self.run()
+                return
+        self.note.setText("This line is not a bill, so there is nothing more to open.")
 
     def refresh(self):
         self.cust.reload(); self.sup.reload()
@@ -161,7 +174,7 @@ class DashboardPage(Page):
         hv = QVBoxLayout(); hv.setSpacing(2)
         self.head = label("", "h1"); self.sub = label("", "muted"); hv.addWidget(self.head); hv.addWidget(self.sub)
         head.addLayout(hv); head.addStretch(1)
-        for t, idx, prim in (("New sales bill · F2", 1, True), ("New purchase · F3", 2, False), ("Receive payment · F4", 4, False)):
+        for t, idx, prim in (("New sales bill · F2", 1, True), ("New purchase · F3", 2, False), ("Receive payment · F4", 5, False)):
             b = QPushButton(t); b.setObjectName("primary" if prim else ""); b.clicked.connect(lambda _=False, i=idx: self.main.go(i)); head.addWidget(b)
         root.addLayout(head)
 
@@ -220,10 +233,10 @@ class DashboardPage(Page):
             w = self.attn.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        rows = [(d["expired_count"], "Expired batches", f"₹ {money(d['expired_value'])} to return or write off", RED, "#fbe3df", 5),
-                (d["expiring_3m"], "Expiring in 90 days", f"₹ {money(d['expiring_value'])} at risk", AMBER, "#fbefd5", 5),
-                (d["low_stock"], "Below reorder level", "Make a purchase list", AMBER, "#fbefd5", 5),
-                (d["overdue60_count"], "Overdue over 60 days", f"₹ {money(d['overdue60_amount'])} outstanding", RED, "#fbe3df", 6)]
+        rows = [(d["expired_count"], "Expired batches", f"₹ {money(d['expired_value'])} to return or write off", RED, "#fbe3df", 6),
+                (d["expiring_3m"], "Expiring in 90 days", f"₹ {money(d['expiring_value'])} at risk", AMBER, "#fbefd5", 6),
+                (d["low_stock"], "Below reorder level", "Make a purchase list", AMBER, "#fbefd5", 6),
+                (d["overdue60_count"], "Overdue over 60 days", f"₹ {money(d['overdue60_amount'])} outstanding", RED, "#fbe3df", 7)]
         for r in rows:
             self.attn.addWidget(self._attn_row(*r))
         c, r = reports.expiry_report(self.conn, 3)
