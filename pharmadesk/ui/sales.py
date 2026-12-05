@@ -1,16 +1,16 @@
 """Sales billing screen (F2)."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
     QVBoxLayout,
 )
 
-from .. import accounts, invoice_pdf, masters, trading
+from .. import accounts, invoice_pdf, mailer, masters, trading
 from ..core import BusinessError, calc_line, fmt_expiry, is_interstate, today_iso
 from .common import (
     AMBER, GREEN, MUTED, RED, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label,
-    make_table, money, open_file, qdate_to_iso, warn,
+    make_table, money, open_file, qdate_to_iso, reveal_file, warn,
 )
 
 
@@ -45,7 +45,7 @@ class SalesPage(Page):
         self.rate = QDoubleSpinBox(); self.rate.setRange(0, 999999); self.rate.setDecimals(2); self.rate.setButtonSymbols(QDoubleSpinBox.NoButtons)
         self.disc = QDoubleSpinBox(); self.disc.setRange(0, 100); self.disc.setDecimals(2); self.disc.setButtonSymbols(QDoubleSpinBox.NoButtons)
         self.add_btn = QPushButton("Add  ↵"); self.add_btn.setObjectName("primary")
-        heads = ["Medicine", "Batch (nearest expiry first)", "Qty", "Free", "Rate (PTR)", "Disc %", ""]
+        heads = ["Medicine", "Batch no. (nearest expiry first)", "Qty", "Free", "Rate (PTR)", "Disc %", ""]
         ws = [self.search, self.batch, self.qty, self.free, self.rate, self.disc, self.add_btn]
         for i, (h, w) in enumerate(zip(heads, ws)):
             ent.addWidget(label(h, "muted"), 0, i); ent.addWidget(w, 1, i)
@@ -70,6 +70,7 @@ class SalesPage(Page):
 
         self.search.picked.connect(self.pick_item)
         self.batch.currentIndexChanged.connect(self.batch_changed)
+        self.batch.activated.connect(self.batch_chosen)
         self.qty.valueChanged.connect(self.qty_changed)
         self.free.valueChanged.connect(lambda v: None)
         self.free.lineEdit().textEdited.connect(lambda _: setattr(self, "free_touched", True))
@@ -134,7 +135,7 @@ class SalesPage(Page):
         bs = trading.available_batches(self.conn, x["id"], today)
         self.batch.blockSignals(True); self.batch.clear()
         for b in bs:
-            self.batch.addItem(f"{b['batch_no']}  ·  exp {fmt_expiry(b['expiry'])}  ·  qty {b['qty']}", b)
+            self.batch.addItem(f"{b['batch_no']}  ·  exp {fmt_expiry(b['expiry'])}  ·  qty {b['qty']}  ·  MRP {b['mrp'] or 0:g}", b)
         self.batch.blockSignals(False)
         offer = f"  ·  offer <b style='color:{GREEN}'>{x['offer']}</b>" if x["offer"] else ""
         if not bs:
@@ -144,6 +145,11 @@ class SalesPage(Page):
         self.free_touched = False
         self.batch_changed()
         self.qty.setValue(0); self.free.setValue(0)
+        # ask for the batch: open the list (nearest expiry is pre-selected, Enter accepts it)
+        self.batch.setFocus()
+        QTimer.singleShot(0, self.batch.showPopup)
+
+    def batch_chosen(self, *_):
         self.qty.setFocus(); self.qty.selectAll()
 
     def batch_changed(self, *_):
@@ -223,6 +229,35 @@ class SalesPage(Page):
     def clear(self):
         self.lines = []; self.render(); self.item_info.setText(""); self.search.setFocus()
 
+    def offer_email(self, inv_id, inv):
+        """After billing: if the customer has an email, offer to send the invoice PDF."""
+        to = (inv.get("cust_email") or "").strip()
+        if not to:
+            return
+        co = masters.get_company(self.conn).get("name") or "KM Pharma"
+        subject, body = mailer.default_subject_body(inv, co)
+        if mailer.is_configured(self.conn):
+            if not ask(self, f"Email invoice {inv['inv_no']} to {to}?\n\nThe PDF will be attached automatically.", "Email invoice", "Send email", "Not now"):
+                return
+            ok, pdf = guard(self, invoice_pdf.invoice_pdf, self.conn, inv_id)
+            if not ok:
+                return
+            ok, _ = guard(self, mailer.send_smtp, self.conn, to, subject, body, pdf)
+            if ok and self.main:
+                self.main.toast(f"Invoice emailed to {to}")
+        else:
+            if not ask(self, f"Open your email program to send invoice {inv['inv_no']} to {to}?\n\n"
+                             "The invoice PDF will be shown in its folder – drag it into the email.\n"
+                             "(To send with the PDF attached automatically, set up email once in Settings > Email.)",
+                       "Email invoice", "Open email", "Not now"):
+                return
+            ok, pdf = guard(self, invoice_pdf.invoice_pdf, self.conn, inv_id)
+            if not ok:
+                return
+            import webbrowser
+            webbrowser.open(mailer.mailto_url(to, subject, body))
+            reveal_file(pdf)
+
     def save(self, do_print):
         if not self.cust:
             warn(self, "Choose the customer first."); self.customer.setFocus(); return
@@ -248,6 +283,7 @@ class SalesPage(Page):
             ok, p = guard(self, invoice_pdf.invoice_pdf, self.conn, inv_id)
             if ok:
                 open_file(p)
+        self.offer_email(inv_id, inv)
         self.lines = []; self.cust = None; self.item_info.setText(""); self.customer.setCurrentIndex(0); self.render()
         self.cust_info.setText(f"<span style='color:{GREEN}'>✓ Saved {inv['inv_no']} – ₹ {money(inv['total'])}. Ready for the next bill.</span>")
         self.search.setFocus()

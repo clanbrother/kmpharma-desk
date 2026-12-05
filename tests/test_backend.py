@@ -112,10 +112,26 @@ def test_updater_and_migration(tmp_path, monkeypatch):
     # a future migration is applied once, after a safety backup
     monkeypatch.setenv("PHARMADESK_HOME", str(tmp_path))
     c = db.connect(str(tmp_path / "m.db"))
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 1
-    monkeypatch.setattr(db, "MIGRATIONS", ["ALTER TABLE items ADD COLUMN barcode TEXT"])
+    base = 1 + len(db.MIGRATIONS)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == base
+    monkeypatch.setattr(db, "MIGRATIONS", db.MIGRATIONS + ["ALTER TABLE items ADD COLUMN barcode TEXT"])
     db.init_db(c)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert c.execute("PRAGMA user_version").fetchone()[0] == base + 1
     c.execute("SELECT barcode FROM items")
     db.init_db(c)  # idempotent
     assert list((tmp_path / "backups").glob("*before_upgrade*"))
+
+
+def test_old_database_gets_new_columns(tmp_path):
+    import sqlite3
+    f = tmp_path / "old.db"
+    c = sqlite3.connect(f); c.row_factory = sqlite3.Row; c.isolation_level = None
+    c.executescript(db.SCHEMA)          # what version 1.0.x created (no area/email, user_version 0)
+    c.execute("INSERT INTO parties(type,name) VALUES('C','OLD SHOP')")
+    c.close()
+    c = db.connect(str(f))
+    assert c.execute("SELECT area, email FROM parties").fetchone()["area"] is None
+    pid = masters.save_party(c, {"type": "C", "name": "VIJAY MEDICALS", "area": "Manali", "city": "Chennai", "email": "v@x.com"})
+    assert masters.party_label(masters.get_party(c, pid)) == "VIJAY MEDICALS - Manali"
+    with pytest.raises(BusinessError):
+        masters.save_party(c, {"type": "C", "name": "BAD", "email": "nope"})

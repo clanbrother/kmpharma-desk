@@ -56,7 +56,7 @@ class MastersPage(Page):
         def parties(t):
             def f(s):
                 r = masters.list_parties(c, t, active_only=False, search=s)
-                return r, [[x["name"], x["city"] or "", x["phone"] or "", x["gstin"] or "", x["credit_limit"], x["credit_days"], x["salesman"] or "",
+                return r, [[x["name"], x.get("area") or "", x["city"] or "", x["phone"] or "", x.get("email") or "", x["gstin"] or "", x["credit_limit"], x["credit_days"], x["salesman"] or "",
                             "" if x.get("give_free", 1) else "No free" if t == "C" else "", "" if x["active"] else "inactive"] for x in r]
             return f
 
@@ -70,10 +70,10 @@ class MastersPage(Page):
 
         self.t_items = _Tab(self, ["Medicine", "Company", "Pack", "GST %", "MRP", "PTR", "Cost", "Scheme", "Sch", "Stock", ""],
                             [320, 160, 80, 60, 80, 80, 80, 70, 50, 70, 70], items, self.edit_item)
-        self.t_cust = _Tab(self, ["Customer", "City", "Phone", "GSTIN", "Credit limit", "Credit days", "Salesman", "Scheme", ""],
-                           [300, 120, 110, 160, 100, 90, 120, 80, 70], parties("C"), lambda r: self.edit_party(r, "C"))
-        self.t_sup = _Tab(self, ["Supplier", "City", "Phone", "GSTIN", "Credit limit", "Credit days", "", "", ""],
-                          [300, 120, 110, 160, 100, 90, 10, 10, 70], parties("S"), lambda r: self.edit_party(r, "S"))
+        self.t_cust = _Tab(self, ["Customer", "Area", "City", "Phone", "Email", "GSTIN", "Credit limit", "Credit days", "Salesman", "Scheme", ""],
+                           [260, 120, 100, 110, 180, 150, 100, 90, 110, 80, 70], parties("C"), lambda r: self.edit_party(r, "C"))
+        self.t_sup = _Tab(self, ["Supplier", "Area", "City", "Phone", "Email", "GSTIN", "Credit limit", "Credit days", "", "", ""],
+                          [260, 120, 100, 110, 180, 150, 100, 90, 10, 10, 70], parties("S"), lambda r: self.edit_party(r, "S"))
         self.t_sm = _Tab(self, ["Salesman", "Phone", ""], [260, 140, 70], sales, self.edit_salesman)
         self.t_mf = _Tab(self, ["Company / manufacturer", ""], [320, 70], mfrs, self.edit_mfr)
         for t, n in ((self.t_items, "Medicines"), (self.t_cust, "Customers"), (self.t_sup, "Suppliers"), (self.t_sm, "Salesmen"), (self.t_mf, "Companies")):
@@ -108,9 +108,9 @@ class MastersPage(Page):
 
     def edit_party(self, rec, t):
         sm = [("", None)] + [(s["name"], s["id"]) for s in masters.list_salesmen(self.conn)]
-        fields = [("name", "Name", "text", None), ("address", "Address", "multiline", None), ("city", "City", "text", None),
+        fields = [("name", "Name", "text", None), ("address", "Address", "multiline", None), ("area", "Area (e.g. Manali, T. Nagar)", "text", None), ("city", "City", "text", None),
                   ("state_code", "State code (Tamil Nadu = 33)", "text", None), ("gstin", "GSTIN", "text", None),
-                  ("phone", "Phone", "text", None), ("dl_no", "Drug licence no", "text", None),
+                  ("phone", "Phone", "text", None), ("email", "Email (to send invoices)", "text", None), ("dl_no", "Drug licence no", "text", None),
                   ("credit_limit", "Credit limit (₹, 0 = none)", "num", None), ("credit_days", "Credit days", "int", None)]
         if t == "C":
             fields += [("salesman_id", "Salesman", "combo", sm), ("give_free", "Give free scheme to this customer", "check", None)]

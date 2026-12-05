@@ -406,7 +406,7 @@ def cancel_return(conn, return_id: int):
 
 def get_invoice(conn, inv_id: int) -> dict:
     inv = conn.execute(
-        "SELECT s.*, p.name AS cust_name, p.address AS cust_address, p.city AS cust_city, p.gstin AS cust_gstin, "
+        "SELECT s.*, p.name AS cust_name, p.address AS cust_address, p.city AS cust_city, p.area AS cust_area, p.email AS cust_email, p.gstin AS cust_gstin, "
         "p.state_code AS cust_state, p.dl_no AS cust_dl, p.phone AS cust_phone, sm.name AS salesman "
         "FROM sales_invoices s JOIN parties p ON p.id=s.customer_id LEFT JOIN salesmen sm ON sm.id=s.salesman_id "
         "WHERE s.id=?", (inv_id,)).fetchone()

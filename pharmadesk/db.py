@@ -142,7 +142,10 @@ def connect(path=None) -> sqlite3.Connection:
 
 # Schema changes made after the first release go here, one SQL statement per entry, never edited afterwards.
 # Example: "ALTER TABLE items ADD COLUMN barcode TEXT"
-MIGRATIONS: list = []
+MIGRATIONS: list = [
+    "ALTER TABLE parties ADD COLUMN area TEXT",
+    "ALTER TABLE parties ADD COLUMN email TEXT",
+]
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

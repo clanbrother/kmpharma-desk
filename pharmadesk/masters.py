@@ -93,8 +93,8 @@ def list_parties(conn, ptype: str, active_only=True, search: str = ""):
     if active_only:
         q += " AND p.active=1"
     if search:
-        q += " AND (p.name LIKE ? OR p.city LIKE ? OR p.phone LIKE ? OR p.gstin LIKE ?)"
-        args += [f"%{search}%"] * 4
+        q += " AND (p.name LIKE ? OR p.area LIKE ? OR p.city LIKE ? OR p.phone LIKE ? OR p.gstin LIKE ?)"
+        args += [f"%{search}%"] * 5
     q += " ORDER BY p.name"
     return [dict(r) for r in conn.execute(q, args)]
 
@@ -116,22 +116,26 @@ def save_party(conn, data: dict) -> int:
     gstin = (data.get("gstin") or "").strip().upper()
     if gstin and len(gstin) != 15:
         raise BusinessError("GSTIN must be 15 characters (or leave it blank).")
+    em = (data.get("email") or "").strip()
+    if em and ("@" not in em or "." not in em.split("@")[-1]):
+        raise BusinessError("Email address does not look right (example: shop@gmail.com).")
     state = (data.get("state_code") or "").strip() or (gstin[:2] if gstin else "33")
     vals = (name, data.get("address", ""), data.get("city", ""), state, gstin, data.get("phone", ""),
             data.get("dl_no", ""), f2(data.get("credit_limit") or 0), int(data.get("credit_days") or 0),
             f2(data.get("opening_balance") or 0), data.get("salesman_id") or None,
-            int(data.get("give_free", 1)), int(data.get("active", 1)))
+            int(data.get("give_free", 1)), int(data.get("active", 1)),
+            (data.get("area") or "").strip(), (data.get("email") or "").strip())
     with transaction(conn):
         try:
             if data.get("id"):
                 conn.execute(
                     "UPDATE parties SET name=?,address=?,city=?,state_code=?,gstin=?,phone=?,dl_no=?,"
-                    "credit_limit=?,credit_days=?,opening_balance=?,salesman_id=?,give_free=?,active=? WHERE id=?",
+                    "credit_limit=?,credit_days=?,opening_balance=?,salesman_id=?,give_free=?,active=?,area=?,email=? WHERE id=?",
                     vals + (data["id"],))
                 return data["id"]
             return conn.execute(
                 "INSERT INTO parties(name,address,city,state_code,gstin,phone,dl_no,credit_limit,"
-                "credit_days,opening_balance,salesman_id,give_free,active,type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "credit_days,opening_balance,salesman_id,give_free,active,area,email,type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 vals + (ptype,)).lastrowid
         except sqlite3.IntegrityError:
             raise BusinessError(f"'{name}' already exists in the list.")
@@ -287,3 +291,9 @@ def import_opening_stock_csv(conn, path) -> dict:
             except BusinessError as e:
                 errors.append(f"Row {i}: {e}")
     return {"added": added, "updated": 0, "errors": errors}
+
+
+def party_label(p) -> str:
+    """'Vijay Medicals - Manali' (area), falling back to city."""
+    place = (p.get("area") or p.get("city") or "").strip()
+    return f"{p['name']} - {place}" if place else p["name"]

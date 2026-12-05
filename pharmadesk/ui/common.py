@@ -2,14 +2,14 @@
 import os
 import sys
 
-from PySide6.QtCore import QDate, QEvent, QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QKeySequence
+from PySide6.QtCore import QDate, QEvent, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QCompleter, QDateEdit, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QCalendarWidget, QComboBox, QCompleter, QDateEdit, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QStyledItemDelegate, QStyle, QToolButton, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import trading
+from .. import masters, trading
 from ..core import BusinessError, fmt_expiry, indian
 
 GREEN = "#1f6f5c"
@@ -124,6 +124,19 @@ def open_file(path):
         pass
 
 
+def reveal_file(path):
+    """Show a file in its folder (selected) so it can be dragged into an email."""
+    try:
+        if sys.platform.startswith("win"):
+            os.system(f'explorer /select,"{path}"')
+        elif sys.platform == "darwin":
+            os.system(f'open -R "{path}"')
+        else:
+            os.system(f'xdg-open "{os.path.dirname(str(path))}" >/dev/null 2>&1 &')
+    except Exception:
+        pass
+
+
 def card(layout=None):
     f = QFrame(); f.setObjectName("card")
     if layout is not None:
@@ -190,10 +203,66 @@ def qdate_to_iso(qd: QDate) -> str:
     return qd.toString("yyyy-MM-dd")
 
 
+def calendar_icon(color=GREEN) -> QIcon:
+    pm = QPixmap(48, 48); pm.fill(Qt.transparent)
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color)); pen.setWidth(4); p.setPen(pen)
+    p.drawRoundedRect(QRect(6, 10, 36, 32), 5, 5)
+    p.drawLine(6, 21, 42, 21)
+    p.drawLine(15, 5, 15, 15); p.drawLine(33, 5, 33, 15)
+    p.setBrush(QColor(color))
+    for x in (13, 22, 31):
+        for y in (27, 35):
+            p.drawRect(x, y, 4, 3)
+    p.end()
+    return QIcon(pm)
+
+
+class DateField(QDateEdit):
+    """dd/mm/yyyy field with a calendar icon at the right; click the icon (or press F4) to pick from a calendar."""
+
+    def __init__(self):
+        super().__init__()
+        self.setCalendarPopup(False)
+        self.setButtonSymbols(QDateEdit.NoButtons)
+        self.setDisplayFormat("dd/MM/yyyy")
+        self.setMinimumWidth(150)
+        self.btn = QToolButton(self)
+        self.btn.setIcon(calendar_icon()); self.btn.setIconSize(QSize(20, 20))
+        self.btn.setCursor(Qt.PointingHandCursor); self.btn.setToolTip("Pick date  (F4)")
+        self.btn.setStyleSheet("QToolButton { border: none; background: transparent; padding: 2px; }"
+                               f"QToolButton:hover {{ background: {GREEN_SOFT}; border-radius: 6px; }}")
+        self.btn.setFocusPolicy(Qt.NoFocus)
+        self.btn.clicked.connect(self.open_calendar)
+        self.lineEdit().setTextMargins(0, 0, 30, 0)
+        self.cal = QCalendarWidget()
+        self.cal.setWindowFlags(Qt.Popup)
+        self.cal.setGridVisible(False)
+        self.cal.setVerticalHeaderFormat(QCalendarWidget.NoVerticalHeader)
+        self.cal.setFirstDayOfWeek(Qt.Monday)
+        self.cal.clicked.connect(self._picked)
+        self.cal.activated.connect(self._picked)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.btn.setGeometry(self.width() - 34, 3, 30, self.height() - 6)
+
+    def open_calendar(self):
+        self.cal.setSelectedDate(self.date())
+        self.cal.move(self.mapToGlobal(QPoint(0, self.height() + 2)))
+        self.cal.show(); self.cal.setFocus()
+
+    def _picked(self, d):
+        self.setDate(d); self.cal.hide()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_F4:
+            self.open_calendar(); return
+        super().keyPressEvent(e)
+
+
 def date_edit(iso=None):
-    d = QDateEdit()
-    d.setCalendarPopup(True)
-    d.setDisplayFormat("dd/MM/yyyy")
+    d = DateField()
     d.setDate(QDate.fromString(iso, "yyyy-MM-dd") if iso else QDate.currentDate())
     return d
 
@@ -209,12 +278,11 @@ class PartyCombo(QComboBox):
         self.reload()
 
     def reload(self):
-        from .. import masters
         cur = self.party_id()
         self.clear()
         self.addItem("", None)
         for p in masters.list_parties(self.conn, self.ptype):
-            self.addItem(p["name"] + (f"  ·  {p['city']}" if p.get("city") else ""), p["id"])
+            self.addItem(masters.party_label(p), p["id"])
         c = QCompleter([self.itemText(i) for i in range(self.count())], self)
         c.setCaseSensitivity(Qt.CaseInsensitive)
         c.setFilterMode(Qt.MatchContains)
@@ -235,6 +303,53 @@ class PartyCombo(QComboBox):
         self.setCurrentIndex(i if i >= 0 else 0)
 
 
+class _ItemDelegate(QStyledItemDelegate):
+    """Two-line card per medicine: name + offer chip on top; pack/company, stock, expiry and rate below."""
+    H = 54
+
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), self.H)
+
+    def paint(self, p, option, index):
+        x = index.data(Qt.UserRole)
+        p.save(); p.setRenderHint(QPainter.Antialiasing)
+        r = option.rect
+        sel = bool(option.state & QStyle.State_Selected)
+        p.fillRect(r, QColor(GREEN_SOFT) if sel else QColor("white"))
+        if sel:
+            p.fillRect(QRect(r.x(), r.y(), 4, r.height()), QColor(GREEN))
+        p.setPen(QColor(LINE)); p.drawLine(r.x(), r.bottom(), r.right(), r.bottom())
+        out = x["stock"] <= 0
+        f = QFont(option.font); f.setPointSizeF(10.5); f.setBold(True); p.setFont(f)
+        p.setPen(QColor(MUTED if out else INK))
+        right = r.right() - 14
+        # offer chip
+        if x["offer"]:
+            chip = x["offer"]; fm = p.fontMetrics(); cw = fm.horizontalAdvance(chip) + 18
+            cr = QRect(right - cw, r.y() + 8, cw, 22)
+            p.setBrush(QColor(GREEN)); p.setPen(Qt.NoPen); p.drawRoundedRect(cr, 11, 11)
+            p.setPen(QColor("white")); p.drawText(cr, Qt.AlignCenter, chip)
+            right = cr.left() - 10
+        p.setPen(QColor(MUTED if out else INK)); p.setFont(f)
+        p.drawText(QRect(r.x() + 16, r.y() + 6, right - r.x() - 16, 24), Qt.AlignVCenter | Qt.AlignLeft,
+                   p.fontMetrics().elidedText(x["name"], Qt.ElideRight, right - r.x() - 16))
+        f2 = QFont(option.font); f2.setPointSizeF(9); p.setFont(f2)
+        bits = []
+        if x.get("pack"): bits.append(x["pack"])
+        if x.get("mfr"): bits.append(x["mfr"])
+        left = "   ·   ".join(bits)
+        p.setPen(QColor(MUTED)); p.drawText(QRect(r.x() + 16, r.y() + 30, 260, 20), Qt.AlignVCenter, left)
+        stock = f"Stock {x['stock']}" if x["stock"] > 0 else "Out of stock"
+        p.setPen(QColor(RED if out else GREEN)); f3 = QFont(f2); f3.setBold(True); p.setFont(f3)
+        p.drawText(QRect(r.x() + 280, r.y() + 30, 110, 20), Qt.AlignVCenter, stock)
+        p.setFont(f2); p.setPen(QColor(MUTED))
+        exp = f"Exp {fmt_expiry(x['exp'])}" if x["exp"] else ""
+        p.drawText(QRect(r.x() + 395, r.y() + 30, 100, 20), Qt.AlignVCenter, exp)
+        rate = f"PTR ₹{x['ptr']:.2f}" if x["ptr"] else ""
+        p.drawText(QRect(r.x() + 490, r.y() + 30, r.right() - r.x() - 504, 20), Qt.AlignVCenter | Qt.AlignRight, rate)
+        p.restore()
+
+
 class ItemSearch(QLineEdit):
     """Type letters -> a pop-up list of every medicine containing them, with stock, expiry, rate and offer.
     Up/Down to move, Enter to pick, Esc to close."""
@@ -244,21 +359,15 @@ class ItemSearch(QLineEdit):
         super().__init__(parent)
         self.conn, self.date_getter = conn, date_getter
         self.setPlaceholderText(placeholder)
-        self.pop = QTableWidget(0, 6, self)
+        self.pop = QListWidget(self)
         self.pop.setWindowFlags(Qt.ToolTip)
         self.pop.setFocusPolicy(Qt.NoFocus)
-        self.pop.setHorizontalHeaderLabels(["Medicine", "Pack", "Stock", "Exp", "Rate", "Offer"])
-        self.pop.verticalHeader().setVisible(False)
-        self.pop.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.pop.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.pop.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.pop.verticalHeader().setDefaultSectionSize(28)
-        for i, w in enumerate([300, 70, 70, 60, 80, 70]):
-            self.pop.setColumnWidth(i, w)
-        self.pop.setFixedWidth(sum([300, 70, 70, 60, 80, 70]) + 4)
-        self.pop.setStyleSheet(f"QTableWidget {{ background: white; border: 2px solid {GREEN}; }}"
-                               f"QTableWidget::item:selected {{ background: {GREEN_SOFT}; color: {INK}; }}")
-        self.pop.cellClicked.connect(lambda r, c: self._choose(r))
+        self.pop.setItemDelegate(_ItemDelegate(self.pop))
+        self.pop.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.pop.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.pop.setStyleSheet(f"QListWidget {{ background: white; border: 2px solid {GREEN}; border-radius: 10px; outline: 0; }}"
+                               "QListWidget::item { border: none; }")
+        self.pop.itemClicked.connect(lambda it: self._choose(self.pop.row(it)))
         self.pop.hide()
         self._rows = []
         self.textEdited.connect(self._search)
@@ -267,24 +376,17 @@ class ItemSearch(QLineEdit):
         if not text.strip():
             self.pop.hide(); return
         self._rows = trading.search_items(self.conn, text, self.date_getter())
-        self.pop.setRowCount(len(self._rows))
-        for r, x in enumerate(self._rows):
-            vals = [x["name"], x["pack"] or "", str(x["stock"]), fmt_expiry(x["exp"]) if x["exp"] else "-",
-                    f"{x['ptr']:.2f}" if x["ptr"] else "-", x["offer"]]
-            for c, v in enumerate(vals):
-                it = QTableWidgetItem(v)
-                if c in (2, 4):
-                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                if x["stock"] <= 0:
-                    it.setForeground(QColor(MUTED))
-                if c == 5 and v:
-                    it.setForeground(QColor(GREEN)); f = it.font(); f.setBold(True); it.setFont(f)
-                self.pop.setItem(r, c, it)
+        self.pop.clear()
+        for x in self._rows:
+            it = QListWidgetItem(); it.setData(Qt.UserRole, x); it.setSizeHint(QSize(100, _ItemDelegate.H))
+            self.pop.addItem(it)
         if not self._rows:
             self.pop.hide(); return
-        self.pop.setFixedHeight(min(len(self._rows), 8) * 28 + 28)
-        self.pop.move(self.mapToGlobal(QPoint(0, self.height() + 2)))
-        self.pop.selectRow(0)
+        w = max(self.width(), 640)
+        n = min(len(self._rows), 7)
+        self.pop.setFixedSize(w, n * _ItemDelegate.H + 6)
+        self.pop.move(self.mapToGlobal(QPoint(0, self.height() + 4)))
+        self.pop.setCurrentRow(0)
         self.pop.show()
 
     def _choose(self, row):
@@ -299,9 +401,9 @@ class ItemSearch(QLineEdit):
             k = e.key()
             cur = self.pop.currentRow()
             if k == Qt.Key_Down:
-                self.pop.selectRow(min(cur + 1, self.pop.rowCount() - 1)); return
+                self.pop.setCurrentRow(min(cur + 1, self.pop.count() - 1)); return
             if k == Qt.Key_Up:
-                self.pop.selectRow(max(cur - 1, 0)); return
+                self.pop.setCurrentRow(max(cur - 1, 0)); return
             if k in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab):
                 self._choose(max(cur, 0)); return
             if k == Qt.Key_Escape:

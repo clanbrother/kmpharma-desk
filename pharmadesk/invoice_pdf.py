@@ -33,7 +33,7 @@ def invoice_pdf(conn, inv_id, out_path=None) -> Path:
     t = Table(head, colWidths=[130 * mm, 60 * mm])
     t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, INK), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
     story += [t]
-    bill = [[Paragraph(f"<b>Bill to:</b> {inv['cust_name']}<br/>{inv['cust_address'] or ''} {inv['cust_city'] or ''}<br/>GSTIN: {inv['cust_gstin'] or '-'} &nbsp; DL: {inv['cust_dl'] or '-'}", st(9)),
+    bill = [[Paragraph(f"<b>Bill to:</b> {inv['cust_name']}{(' - ' + inv['cust_area']) if inv.get('cust_area') else ''}<br/>{inv['cust_address'] or ''} {inv['cust_city'] or ''}<br/>GSTIN: {inv['cust_gstin'] or '-'} &nbsp; DL: {inv['cust_dl'] or '-'}", st(9)),
              Paragraph(f"<b>Invoice no:</b> {inv['inv_no']}<br/><b>Date:</b> {fmt_date(inv['date'])}<br/><b>Mode:</b> {'Credit' if inv['pay_mode']=='CREDIT' else inv['pay_mode'].title()}<br/><b>Salesman:</b> {inv['salesman'] or '-'}", st(9))]]
     t = Table(bill, colWidths=[130 * mm, 60 * mm])
     t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), .6, INK), ("VALIGN", (0, 0), (-1, -1), "TOP")]))

@@ -45,8 +45,8 @@ def export_everything(conn, path):
               "SELECT i.name, m.name, i.pack, i.hsn, i.gst_rate, i.schedule, i.mrp, i.sale_rate, i.pur_rate, i.scheme_buy, i.scheme_free, i.min_stock, i.rack "
               "FROM items i LEFT JOIN manufacturers m ON m.id=i.mfr_id ORDER BY i.name")])
     for t, nm in (("C", "Customers"), ("S", "Suppliers")):
-        sheet(nm, ["Name", "Address", "City", "State", "GSTIN", "Phone", "DL no", "Credit limit", "Credit days"],
-              [list(r) for r in conn.execute("SELECT name,address,city,state_code,gstin,phone,dl_no,credit_limit,credit_days FROM parties WHERE type=? ORDER BY name", (t,))])
+        sheet(nm, ["Name", "Area", "Address", "City", "State", "GSTIN", "Phone", "Email", "DL no", "Credit limit", "Credit days"],
+              [list(r) for r in conn.execute("SELECT name,area,address,city,state_code,gstin,phone,email,dl_no,credit_limit,credit_days FROM parties WHERE type=? ORDER BY name", (t,))])
     sheet("Stock", *reports.stock_report(conn))
     sheet("Customer outstanding", *reports.outstanding(conn, "C"))
     sheet("Supplier outstanding", *reports.outstanding(conn, "S"))

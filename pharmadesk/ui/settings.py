@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from .. import auth, backup, exporter, importer, masters, paths
+from .. import auth, backup, exporter, importer, mailer, masters, paths
 from ..core import BusinessError, today_iso
 from .common import Page, ask, card, fill, guard, info, label, make_table, open_file, warn
 
@@ -113,6 +113,7 @@ class SettingsPage(Page):
         self.tabs.addTab(self._company_tab(), "Company && invoice")
         self.import_tab = ImportTab(conn, main); self.tabs.addTab(self.import_tab, "Import data")
         self.tabs.addTab(self._export_tab(), "Export data")
+        self.tabs.addTab(self._email_tab(), "Email")
         self.tabs.addTab(self._backup_tab(), "Backup && restore")
         self.tabs.addTab(self._security_tab(), "Password && data check")
         self.tabs.addTab(self._about_tab(), "About && updates")
@@ -132,6 +133,42 @@ class SettingsPage(Page):
         ok, _ = guard(self, masters.save_company, self.conn, {k: e.text().strip() for k, e in self.co.items()})
         if ok:
             self.main.toast("Company details saved")
+
+    # ---- email
+    def _email_tab(self):
+        w = QWidget(); v = QVBoxLayout(w)
+        v.addWidget(label("Send invoices by email", "h2"))
+        n = QLabel("Fill this once and every invoice can be emailed to the customer with the PDF attached, straight after billing.<br>"
+                   "For Gmail: turn on 2-step verification, then create an <b>App password</b> (Google Account &gt; Security &gt; App passwords) and paste it below. "
+                   "Use host <b>smtp.gmail.com</b>, port <b>587</b>. (Your normal Gmail password will not work.)")
+        n.setWordWrap(True); n.setTextFormat(Qt.RichText); v.addWidget(n)
+        f = QFormLayout(); v.addLayout(f)
+        self.em = {}
+        for key, lab, ph in (("smtp_host", "Mail server", "smtp.gmail.com"), ("smtp_port", "Port", "587"), ("smtp_user", "Your email address", "you@gmail.com"),
+                             ("smtp_password", "App password", ""), ("smtp_from_name", "Sender name (optional)", "KM Pharma")):
+            e = QLineEdit(); e.setPlaceholderText(ph); self.em[key] = e; f.addRow(lab, e)
+        self.em["smtp_password"].setEchoMode(QLineEdit.Password)
+        row = QHBoxLayout()
+        b = QPushButton("Save email settings"); b.setObjectName("primary"); b.clicked.connect(self.save_email)
+        t = QPushButton("Send a test email to myself"); t.clicked.connect(self.test_email)
+        row.addWidget(b); row.addWidget(t); row.addStretch(1); v.addLayout(row)
+        v.addStretch(1)
+        return w
+
+    def save_email(self):
+        ok, _ = guard(self, mailer.save_config, self.conn, {k: e.text() for k, e in self.em.items()})
+        if ok:
+            self.main.toast("Email settings saved")
+
+    def test_email(self):
+        mailer.save_config(self.conn, {k: e.text() for k, e in self.em.items()})
+        me = self.em["smtp_user"].text().strip()
+        import tempfile, os
+        fd, tmp = tempfile.mkstemp(suffix=".pdf"); os.write(fd, b"%PDF-1.4\n%test\n"); os.close(fd)
+        ok, _ = guard(self, mailer.send_smtp, self.conn, me, "KM Pharma Desk test", "Email is working.", tmp)
+        os.unlink(tmp)
+        if ok:
+            info(self, f"Test email sent to {me}. Check your inbox.")
 
     # ---- export
     def _export_tab(self):
@@ -230,6 +267,9 @@ class SettingsPage(Page):
         c = masters.get_company(self.conn)
         for k, e in self.co.items():
             e.setText(str(c.get(k) or ""))
+        cfg = mailer.get_config(self.conn)
+        for k, e in self.em.items():
+            e.setText(cfg.get(k, ))
         self.bk_list.clear()
         for f in backup.list_backups():
             self.bk_list.addItem(f"{f.name}    ({f.stat().st_size // 1024} KB)")

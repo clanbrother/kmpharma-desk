@@ -21,8 +21,8 @@ FIELDS = {
               ("mrp", "MRP", False), ("sale_rate", "PTR / Sale rate", False), ("pur_rate", "Purchase rate", False),
               ("scheme", "Scheme (e.g. 6+1)", False), ("company", "Company", False), ("schedule", "Schedule", False),
               ("min_stock", "Minimum stock", False), ("rack", "Rack", False)],
-    "party": [("name", "Name", True), ("address", "Address", False), ("city", "City", False), ("gstin", "GSTIN", False),
-              ("phone", "Phone", False), ("dl_no", "Drug licence no", False), ("credit_limit", "Credit limit", False),
+    "party": [("name", "Name", True), ("address", "Address", False), ("area", "Area", False), ("city", "City", False), ("gstin", "GSTIN", False),
+              ("phone", "Phone", False), ("email", "Email", False), ("dl_no", "Drug licence no", False), ("credit_limit", "Credit limit", False),
               ("credit_days", "Credit days", False), ("state_code", "State code", False)],
     "stock": [("item", "Item name", True), ("batch_no", "Batch", True), ("expiry", "Expiry", True), ("qty", "Quantity", True),
               ("mrp", "MRP", False), ("sale_rate", "PTR / Sale rate", False), ("pur_rate", "Purchase rate", False),
@@ -40,7 +40,7 @@ SYN = {
     "scheme": ["scheme", "offer", "free scheme"], "company": ["company", "mfr", "manufacturer", "mfg", "make"],
     "schedule": ["schedule", "sch", "drug schedule"], "min_stock": ["min stock", "minimum", "min qty", "reorder", "min"],
     "rack": ["rack", "location", "shelf"], "address": ["address", "addr", "address1", "address 1"],
-    "city": ["city", "place", "town", "area"], "gstin": ["gstin", "gst no", "gst number", "gstin/uin", "gst in"],
+    "city": ["city", "place", "town"], "area": ["area", "locality", "location", "area name"], "email": ["email", "e-mail", "email id", "mail id", "emailid"], "gstin": ["gstin", "gst no", "gst number", "gstin/uin", "gst in"],
     "phone": ["phone", "mobile", "mobile no", "contact", "phone no", "cell"], "dl_no": ["dl no", "dl", "drug licence", "drug license", "dl number", "licence no"],
     "credit_limit": ["credit limit", "limit", "cr limit"], "credit_days": ["credit days", "days", "cr days"],
     "state_code": ["state code", "state", "statecode"],
@@ -201,7 +201,7 @@ def _prepare(conn, kind, rows, mapping):
                 t = "C" if kind == "customers" else "S"
                 gstin = _txt(_get(row, mapping, "gstin")).upper()
                 st = _txt(_get(row, mapping, "state_code")) or (gstin[:2] if len(gstin) == 15 else "33")
-                rec = dict(type=t, name=name, address=_txt(_get(row, mapping, "address")), city=_txt(_get(row, mapping, "city")),
+                rec = dict(type=t, name=name, address=_txt(_get(row, mapping, "address")), city=_txt(_get(row, mapping, "city")), area=_txt(_get(row, mapping, "area")), email=_txt(_get(row, mapping, "email")),
                            gstin=gstin, phone=_txt(_get(row, mapping, "phone")), dl_no=_txt(_get(row, mapping, "dl_no")),
                            credit_limit=_num(_get(row, mapping, "credit_limit")), credit_days=int(_num(_get(row, mapping, "credit_days"))),
                            state_code=st[:2] if st.isdigit() else "33")
