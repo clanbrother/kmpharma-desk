@@ -46,6 +46,9 @@ class PurchasePage(Page):
         self.bill_total = _spin(99999999, 2)
         for t, w in (("Supplier", self.supplier), ("Supplier bill no", self.bill_no), ("Bill date", self.date), ("Bill total as printed (optional)", self.bill_total)):
             col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col, 4 if t in ('Customer', 'Supplier') else 1)
+        self.imp_btn = QPushButton("⇪ Import bill from Excel / CSV…"); self.imp_btn.setToolTip("Load all lines of a supplier bill from a file")
+        self.imp_btn.clicked.connect(self.import_file)
+        top.addWidget(self.imp_btn, 0, Qt.AlignBottom)
         root.addWidget(card(top))
 
         g = QGridLayout(); g.setHorizontalSpacing(8)
@@ -139,6 +142,22 @@ class PurchasePage(Page):
             m = (self.ptr.value() - self.rate.value()) / self.ptr.value() * 100
             col = RED if m < 0 else (AMBER if m < 5 else GREEN)
             self.hint.setText(self.hint.text().split("  ·  margin")[0] + f"  ·  <span style='color:{col}'>margin {m:.1f}%</span>")
+
+    def import_file(self):
+        from .purchase_import import PurchaseImportDialog
+        if self.editing:
+            info(self, "Finish or cancel the bill you are editing first."); return
+        dlg = PurchaseImportDialog(self, self.conn, self.supplier.party_id(), self.bill_no.text(), qdate_to_iso(self.date.date()))
+        if not dlg.exec() or not dlg.result_lines:
+            return
+        if self.lines and not ask(self, f"This bill already has {len(self.lines)} line(s).\n\nAdd the {len(dlg.result_lines)} imported line(s) to them?", "Add to this bill", "Add", "Replace them"):
+            self.lines = []
+        self.supplier.reload(); self.supplier.set_party(dlg.supplier.party_id())
+        self.bill_no.setText(dlg.bill_no.text().strip()); self.date.setDate(dlg.date.date())
+        self.lines += dlg.result_lines
+        self.render()
+        if self.main:
+            self.main.toast(f"Imported {len(dlg.result_lines)} lines – check the total, then Save (F10)")
 
     def add_line(self):
         if not self.cur:

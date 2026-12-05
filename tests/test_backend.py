@@ -294,3 +294,26 @@ def test_gov_files(conn, tmp_path):
     cols, rows = govjson.compare_gstr2b(conn, str(f), "2026-12-01", "2026-12-31")
     st = sorted(r[0] for r in rows)
     assert st == ["Matched", "On portal only"], st
+
+
+def test_purchase_import(conn, tmp_path):
+    import openpyxl
+    from pharmadesk import importer
+    cust, sup, item = mk(conn)
+    wb = openpyxl.Workbook(); ws = wb.active
+    ws.append(["Product", "Batch No", "Exp", "Qty", "Free", "Rate", "MRP", "PTR", "Disc", "GST"])
+    ws.append(["DOLO 650", "a9", "03/28", 100, 10, 18.5, 30, 22, 0, 12])
+    ws.append(["Brand New Syrup", "n1", "11/27", 20, 0, 55, 90, 70, 5, 18])
+    ws.append(["DOLO 650", "bad", "13/28", 10, 0, 18, 30, 22, 0, 12])
+    ws.append(["Paradol 500", "p1", "01/28", 0, 0, 10, 20, 15, 0, 12])
+    f = tmp_path / "bill.xlsx"; wb.save(f)
+    headers, rows = importer.read_table(f)
+    m = importer.auto_map(headers, "purchase")
+    assert m["pur_rate"] == 5 and m["free_qty"] == 4 and m["sale_rate"] == 7 and m["item"] == 0
+    prep = importer.prepare_purchase(conn, rows, m)
+    assert [p[0] for p in prep] == ["ok", "new", "error", "error"]
+    lines = importer.purchase_lines(conn, prep, True)
+    assert len(lines) == 2 and lines[1]["item_id"]
+    pid = trading.create_purchase(conn, sup, "XL-1", "2026-12-05", lines)
+    assert trading.get_purchase(conn, pid)["total"] > 0
+    assert len(trading.available_batches(conn, lines[1]["item_id"], "2026-12-05")) == 1

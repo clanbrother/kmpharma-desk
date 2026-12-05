@@ -27,6 +27,9 @@ FIELDS = {
     "stock": [("item", "Item name", True), ("batch_no", "Batch", True), ("expiry", "Expiry", True), ("qty", "Quantity", True),
               ("mrp", "MRP", False), ("sale_rate", "PTR / Sale rate", False), ("pur_rate", "Purchase rate", False),
               ("gst_rate", "GST %", False)],
+    "purchase": [("item", "Medicine name", True), ("batch_no", "Batch", True), ("expiry", "Expiry", True), ("qty", "Quantity", True),
+                 ("pur_rate", "Purchase rate", True), ("free_qty", "Free qty", False), ("mrp", "MRP", False), ("sale_rate", "PTR / Sale rate", False),
+                 ("disc", "Discount %", False), ("gst_rate", "GST %", False), ("hsn", "HSN", False), ("pack", "Pack", False)],
     "outstanding": [("party", "Party name", True), ("bill_no", "Bill no", False), ("date", "Bill date", False),
                     ("amount", "Pending amount", True)],
 }
@@ -50,6 +53,15 @@ SYN = {
     "bill_no": ["bill no", "bill", "invoice", "invoice no", "inv no", "bill number", "ref no", "voucher no"],
     "date": ["date", "bill date", "invoice date", "inv date", "dt"],
     "amount": ["amount", "pending", "outstanding", "balance", "pending amount", "bal", "due", "net amount", "bill amount"],
+}
+
+
+SYN_PURCHASE = {
+    "pur_rate": ["pur rate", "purchase rate", "rate", "prate", "p.rate", "cost", "ptd", "net rate", "purchase price"],
+    "sale_rate": ["ptr", "sale rate", "selling rate", "s.rate", "srate"],
+    "free_qty": ["free", "free qty", "fq", "free quantity", "scheme qty", "bonus"],
+    "disc": ["disc", "disc %", "discount", "disc%", "dis", "dis %", "discount %"],
+    "qty": ["qty", "quantity", "billed qty", "pack qty", "bill qty"],
 }
 
 
@@ -102,7 +114,7 @@ def auto_map(headers, kind):
     norm = [_norm(h) for h in headers]
     used, out = set(), {}
     for key, _label, _req in fields_for(kind):
-        cands = SYN.get(key, [key])
+        cands = (SYN_PURCHASE if kind == "purchase" else {}).get(key) or SYN.get(key, [key])
         if kind.startswith("outstanding") and key == "party":
             cands = SYN["party"]
         hit = None
@@ -331,3 +343,63 @@ def write_template(kind, path):
     for i, h in enumerate(heads, 1):
         ws.column_dimensions[ws.cell(1, i).column_letter].width = max(14, len(h) + 4)
     wb.save(path)
+
+
+# ------------------------------------------------------------ purchase bill from a file
+
+def prepare_purchase(conn, rows, mapping):
+    """-> [(status, message, rec)] status: ok (medicine exists) / new (medicine will be created) / error / skip"""
+    from .core import fmt_expiry
+    out = []
+    for n, row in enumerate(rows, start=2):
+        name = _txt(_get(row, mapping, "item")).upper()
+        batch = _txt(_get(row, mapping, "batch_no")).upper()
+        if not name and not batch:
+            out.append(("skip", "", None)); continue
+        try:
+            if not name:
+                raise BusinessError("Medicine name is empty.")
+            if not batch:
+                raise BusinessError("Batch is empty.")
+            exp = _expiry(_get(row, mapping, "expiry"))
+            qty = int(_num(_get(row, mapping, "qty")))
+            rate = _num(_get(row, mapping, "pur_rate"))
+            if qty <= 0:
+                raise BusinessError("Quantity must be more than zero.")
+            if rate <= 0:
+                raise BusinessError("Purchase rate must be more than zero.")
+            it = conn.execute("SELECT id, gst_rate, mrp, sale_rate, hsn, pack FROM items WHERE UPPER(name)=?", (name,)).fetchone()
+            gst_in = _get(row, mapping, "gst_rate")
+            gst = _num(gst_in, it["gst_rate"] if it else 12) if gst_in not in (None, "") else (it["gst_rate"] if it else 12)
+            rec = dict(item_id=it["id"] if it else None, name=name, batch_no=batch, expiry=exp, qty=qty,
+                       free_qty=int(_num(_get(row, mapping, "free_qty"))), rate=rate,
+                       mrp=_num(_get(row, mapping, "mrp"), it["mrp"] if it else 0) or (it["mrp"] if it else 0),
+                       sale_rate=_num(_get(row, mapping, "sale_rate")) or (it["sale_rate"] if it else 0),
+                       disc_pct=_num(_get(row, mapping, "disc")), gst_rate=float(gst),
+                       hsn=_txt(_get(row, mapping, "hsn")) or (it["hsn"] if it else ""), pack=_txt(_get(row, mapping, "pack")) or (it["pack"] if it else ""))
+            if gst not in (0, 5, 12, 18, 28):
+                raise BusinessError(f"GST {gst:g}% is not a valid rate.")
+            out.append(("ok" if it else "new", "" if it else "New medicine – will be added", rec))
+        except BusinessError as e:
+            out.append(("error", f"Row {n}: {e}", None))
+    return out
+
+
+def purchase_lines(conn, prepared, create_missing=True):
+    """Turn the checked rows into purchase-bill lines, creating any new medicines. Errors are skipped (caller shows them)."""
+    from . import masters
+    lines = []
+    with transaction(conn):
+        for st, _msg, rec in prepared:
+            if st not in ("ok", "new") or rec is None:
+                continue
+            iid = rec["item_id"]
+            if iid is None:
+                if not create_missing:
+                    continue
+                row = conn.execute("SELECT id FROM items WHERE UPPER(name)=?", (rec["name"],)).fetchone()   # created earlier in this same file
+                iid = row["id"] if row else masters.save_item(conn, dict(name=rec["name"], gst_rate=rec["gst_rate"], hsn=rec["hsn"], pack=rec["pack"],
+                                                                         mrp=rec["mrp"], sale_rate=rec["sale_rate"], pur_rate=rec["rate"]))
+            lines.append(dict(item_id=iid, name=rec["name"], batch_no=rec["batch_no"], expiry=rec["expiry"], qty=rec["qty"], free_qty=rec["free_qty"],
+                              rate=rec["rate"], mrp=rec["mrp"], sale_rate=rec["sale_rate"], disc_pct=rec["disc_pct"], gst_rate=rec["gst_rate"]))
+    return lines
