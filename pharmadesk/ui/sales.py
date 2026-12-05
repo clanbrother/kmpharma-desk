@@ -6,8 +6,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .. import accounts, invoice_pdf, mailer, masters, trading
-from ..core import BusinessError, calc_line, fmt_expiry, is_interstate, today_iso
+from .. import accounts, invoice_pdf, mailer, masters, orders, trading
+from ..core import BusinessError, calc_line, eff_disc, fmt_expiry, is_interstate, today_iso
 from .common import (
     AMBER, GREEN, MUTED, RED, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label,
     make_table, money, open_file, qdate_to_iso, reveal_file, warn,
@@ -21,7 +21,9 @@ class SalesPage(Page):
         self.cur_item = None
         self.free_touched = False
         self.cust = None
+        self.overdue_days = 0
         self.editing = None      # invoice id while editing a saved bill
+        self.from_order = None   # order / challan / pro-forma being billed
         self.credit = {}         # batch_id -> qty held by the bill being edited
 
         root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24); root.setSpacing(14)
@@ -63,17 +65,25 @@ class SalesPage(Page):
                                 [44, 300, 110, 80, 80, 80, 100, 80, 80, 130], stretch=1)
         root.addWidget(self.table, 1)
 
-        bot = QHBoxLayout()
+        bot = QHBoxLayout(); bot2 = QHBoxLayout()
         self.edit_btn = QPushButton("Change line")
-        self.del_btn = QPushButton("Remove line  (Del)"); self.del_btn.setObjectName("danger")
+        self.del_btn = QPushButton("Remove line"); self.del_btn.setObjectName("danger")
+        self.del_btn.setToolTip("Delete key")
         self.clear_btn = QPushButton("Clear bill")
-        bot.addWidget(self.edit_btn); bot.addWidget(self.del_btn); bot.addWidget(self.clear_btn); bot.addWidget(self.give_free); bot.addStretch(1)
+        self.give_free.setText("Free scheme")
+        self.td = QDoubleSpinBox(); self.cd = QDoubleSpinBox(); self.freight = QDoubleSpinBox()
+        for w, mx in ((self.td, 100), (self.cd, 100), (self.freight, 999999)):
+            w.setRange(0, mx); w.setDecimals(2); w.setButtonSymbols(QDoubleSpinBox.NoButtons); w.setMaximumWidth(86)
+            w.valueChanged.connect(lambda _: self.render())
+        bot.addWidget(self.edit_btn); bot.addWidget(self.del_btn); bot.addWidget(self.clear_btn); bot.addSpacing(12); bot.addWidget(self.give_free); bot.addStretch(1)
+        for t, w in (("Trade disc %", self.td), ("Cash disc %", self.cd), ("Freight ₹", self.freight)):
+            col = QVBoxLayout(); col.setSpacing(0); col.addWidget(label(t, "muted")); col.addWidget(w); bot.addLayout(col)
         self.totals = QLabel(""); self.totals.setTextFormat(Qt.RichText)
-        bot.addWidget(self.totals)
+        bot2.addStretch(1); bot2.addWidget(self.totals)
         self.save_btn = QPushButton("Save  (F10)"); self.save_btn.setObjectName("primary")
         self.print_btn = QPushButton("Save && Print")
-        bot.addWidget(self.print_btn); bot.addWidget(self.save_btn)
-        root.addLayout(bot)
+        bot2.addWidget(self.print_btn); bot2.addWidget(self.save_btn)
+        root.addLayout(bot); root.addLayout(bot2)
 
         self.search.picked.connect(self.pick_item)
         self.batch.currentIndexChanged.connect(self.batch_changed)
@@ -127,11 +137,19 @@ class SalesPage(Page):
             if i >= 0:
                 self.salesman.setCurrentIndex(i)
         self.give_free.setChecked(bool(self.cust["give_free"]))
+        if not self.editing:
+            self.cd.blockSignals(True); self.cd.setValue(float(self.cust.get("cd_percent") or 0)); self.cd.blockSignals(False)
+        self.overdue_days = 0
+        if self.cust.get("stop_days"):
+            pend = accounts.pending_bills(self.conn, pid)
+            self.overdue_days = max([b["age_days"] for b in pend], default=0)
         bal = accounts.party_balance(self.conn, pid)
         lim = self.cust["credit_limit"] or 0
         txt = f"Outstanding <b>₹ {money(bal)}</b>"
         if lim:
             txt += f" &nbsp;·&nbsp; Credit limit ₹ {money(lim)}"
+        if self.cust.get("stop_days") and self.overdue_days > self.cust["stop_days"]:
+            txt += f" &nbsp;·&nbsp; <span style='color:{RED}'><b>Oldest bill {self.overdue_days} days old (stop limit {self.cust['stop_days']})</b></span>"
         if not self.cust["give_free"]:
             txt += " &nbsp;·&nbsp; <span style='color:%s'><b>No free scheme for this customer</b></span>" % AMBER
         if lim and bal > lim:
@@ -275,6 +293,9 @@ class SalesPage(Page):
         i = self.salesman.findData(inv["salesman_id"]); self.salesman.setCurrentIndex(max(i, 0))
         self.paymode.setCurrentText({"CREDIT": "Credit", "CASH": "Cash", "UPI": "UPI", "CARD": "Card"}.get(inv["pay_mode"], "Credit"))
         self.lines = []
+        self.td.blockSignals(True); self.cd.blockSignals(True); self.freight.blockSignals(True)
+        self.td.setValue(inv.get("td_pct") or 0); self.cd.setValue(inv.get("cd_pct") or 0); self.freight.setValue(inv.get("freight") or 0)
+        self.td.blockSignals(False); self.cd.blockSignals(False); self.freight.blockSignals(False)
         for l in inv["lines"]:
             c = calc_line(l["qty"], l["rate"], l["disc_pct"], l["gst_rate"], bool(inv["interstate"]))
             self.lines.append(dict(item_id=l["item_id"], name=l["item"], batch_id=l["batch_id"], batch_no=l["batch_no"], expiry=l["expiry"],
@@ -286,31 +307,77 @@ class SalesPage(Page):
         self.save_btn.setText("Save changes  (F10)"); self.print_btn.setText("Save changes && Print")
         self.render()
 
+    def reset_adj(self):
+        for w in (self.td, self.cd, self.freight):
+            w.blockSignals(True); w.setValue(0); w.blockSignals(False)
+
+    def load_order(self, order_id):
+        """Bill a sales order, pro-forma or delivery challan."""
+        o = orders.get_order(self.conn, order_id)
+        if o["status"] != "OPEN":
+            warn(self, "This document is already billed or cancelled."); return
+        self.stop_editing()
+        self.customer.reload(); self.customer.set_party(o["party_id"]); self.cust = None; self.customer_changed()
+        today = qdate_to_iso(self.date.date())
+        self.lines, self.credit, short = [], {}, []
+        for l in o["lines"]:
+            it = masters.get_item(self.conn, l["item_id"])
+            if o["kind"] == "DC":
+                self.credit[l["batch_id"]] = self.credit.get(l["batch_id"], 0) + l["qty"] + l["free_qty"]
+                b = conn_b = self.conn.execute("SELECT * FROM batches WHERE id=?", (l["batch_id"],)).fetchone()
+                parts = [(dict(b), l["qty"], l["free_qty"])]
+            else:
+                parts, pl, fl = [], l["qty"], l["free_qty"]
+                for b in trading.available_batches(self.conn, l["item_id"], today):
+                    if pl <= 0 and fl <= 0:
+                        break
+                    tp = min(pl, b["qty"]); tf = min(fl, b["qty"] - tp)
+                    if tp + tf:
+                        parts.append((b, tp, tf)); pl -= tp; fl -= tf
+                if pl > 0 or fl > 0:
+                    short.append(f"{it['name']}: short by {pl + fl}")
+            for b, tp, tf in parts:
+                c = calc_line(tp, l["rate"], l["disc_pct"], l["gst_rate"], self.interstate())
+                self.lines.append(dict(item_id=l["item_id"], name=it["name"], batch_id=b["id"], batch_no=b["batch_no"], expiry=b["expiry"], qty=tp, free=tf,
+                                       rate=l["rate"], mrp=b["mrp"], disc=l["disc_pct"], gst=l["gst_rate"], amount=float(c["amount"])))
+        self.from_order = order_id
+        self.banner.setText(f"📄 <b>Billing {orders.KINDS[o['kind']].lower()} {o['doc_no']}</b> – check the lines, then Save. The document closes once billed. &nbsp; <a href='#'>Cancel</a>"
+                            + (f"<br><span style='color:{RED}'>Not enough stock: {'; '.join(short)}</span>" if short else ""))
+        self.banner.show(); self.render()
+
     def clear_entry(self):
         self.cur_item = None; self.batch.clear(); self.search.clear()
         for w in (self.qty, self.free, self.rate, self.disc):
             w.setValue(0)
 
     def stop_editing(self):
-        self.editing = None; self.credit = {}; self.banner.hide()
+        self.editing = None; self.from_order = None; self.credit = {}; self.banner.hide()
         self.save_btn.setText("Save  (F10)"); self.print_btn.setText("Save && Print")
-        self.lines = []; self.clear_entry(); self.render(); self.item_info.setText("")
+        self.lines = []; self.clear_entry(); self.reset_adj(); self.render(); self.item_info.setText("")
+
+    def line_amount(self, l):
+        return float(calc_line(l["qty"], l["rate"], eff_disc(l["disc"], self.td.value()), l["gst"], self.interstate())["amount"])
 
     def render(self):
         rows = [[i + 1, l["name"], l["batch_no"], fmt_expiry(l["expiry"]), l["qty"], l["free"] or "", f"{l['rate']:.2f}",
-                 f"{l['disc']:g}" if l["disc"] else "", f"{l['gst']:g}", f"{l['amount']:.2f}"] for i, l in enumerate(self.lines)]
+                 f"{l['disc']:g}" if l["disc"] else "", f"{l['gst']:g}", f"{self.line_amount(l):.2f}"] for i, l in enumerate(self.lines)]
         fill(self.table, rows, numeric_cols=(0, 4, 5, 6, 7, 8, 9))
         self.update_totals()
+
+    def bill_t(self):
+        return trading.preview_totals([dict(qty=l["qty"], rate=l["rate"], disc_pct=l["disc"], gst_rate=l["gst"]) for l in self.lines],
+                                      self.interstate(), self.td.value(), self.cd.value(), self.freight.value())
 
     def update_totals(self):
         if not self.lines:
             self.totals.setText(""); return
-        t = trading.preview_totals([dict(qty=l["qty"], rate=l["rate"], disc_pct=l["disc"], gst_rate=l["gst"]) for l in self.lines], self.interstate())
-        self.totals.setText(f"Items {len(self.lines)} &nbsp; Taxable {money(t['taxable'])} &nbsp; GST {money(t['cgst'] + t['sgst'] + t['igst'])} &nbsp; "
+        t = self.bill_t()
+        extra = (f" &nbsp; Cash disc −{money(t['cd_amt'])}" if t["cd_amt"] else "") + (f" &nbsp; Freight +{money(t['freight'])}" if t["freight"] else "")
+        self.totals.setText(f"Items {len(self.lines)} &nbsp; Taxable {money(t['taxable'])} &nbsp; GST {money(t['cgst'] + t['sgst'] + t['igst'])}{extra} &nbsp; "
                             f"<span style='font-size:20px'><b>₹ {money(t['total'])}</b></span>")
 
     def clear(self):
-        self.lines = []; self.render(); self.item_info.setText(""); self.search.setFocus()
+        self.lines = []; self.reset_adj(); self.render(); self.item_info.setText(""); self.search.setFocus()
 
     def offer_email(self, inv_id, inv):
         """After billing: if the customer has an email, offer to send the invoice PDF."""
@@ -346,7 +413,11 @@ class SalesPage(Page):
             warn(self, "Choose the customer first."); self.customer.setFocus(); return
         if not self.lines:
             warn(self, "Add at least one medicine."); self.search.setFocus(); return
-        t = trading.preview_totals([dict(qty=l["qty"], rate=l["rate"], disc_pct=l["disc"], gst_rate=l["gst"]) for l in self.lines], self.interstate())
+        t = self.bill_t()
+        if self.cust.get("stop_days") and self.overdue_days > self.cust["stop_days"] and not self.editing:
+            if not ask(self, f"{self.cust['name']} has a bill {self.overdue_days} days old, beyond the stop limit of {self.cust['stop_days']} days.\n\n"
+                             "Collect payment first, or bill anyway?", "Overdue customer", "Bill anyway", "Go back"):
+                return
         mode = {"Credit": "CREDIT", "Cash": "CASH", "UPI": "UPI", "Card": "CARD"}[self.paymode.currentText()]
         if mode == "CREDIT" and not self.editing:
             cc = trading.credit_check(self.conn, self.cust["id"], float(t["total"]))
@@ -355,16 +426,26 @@ class SalesPage(Page):
                 return
         lines = [dict(item_id=l["item_id"], batch_id=l["batch_id"], qty=l["qty"], free_qty=l["free"], rate=l["rate"], mrp=l["mrp"],
                       disc_pct=l["disc"], gst_rate=l["gst"]) for l in self.lines]
-        if self.editing:
+        if self.from_order:
+            o = orders.get_order(self.conn, self.from_order)
+            if o["kind"] == "DC":
+                ok, inv_id = guard(self, orders.challan_to_sale, self.conn, self.from_order, self.cust["id"], qdate_to_iso(self.date.date()), lines,
+                                   self.salesman.currentData(), mode, "", self.td.value(), self.cd.value(), self.freight.value())
+            else:
+                ok, inv_id = guard(self, trading.create_sale, self.conn, self.cust["id"], qdate_to_iso(self.date.date()), lines,
+                                   self.salesman.currentData(), mode, "", None, self.td.value(), self.cd.value(), self.freight.value())
+                if ok:
+                    orders.close_order(self.conn, self.from_order, trading.get_invoice(self.conn, inv_id)["inv_no"])
+        elif self.editing:
             ok, inv_id = guard(self, trading.edit_sale, self.conn, self.editing, self.cust["id"], qdate_to_iso(self.date.date()), lines,
-                               self.salesman.currentData(), mode)
+                               self.salesman.currentData(), mode, "", self.td.value(), self.cd.value(), self.freight.value())
         else:
             ok, inv_id = guard(self, trading.create_sale, self.conn, self.cust["id"], qdate_to_iso(self.date.date()), lines,
-                               self.salesman.currentData(), mode)
+                               self.salesman.currentData(), mode, "", None, self.td.value(), self.cd.value(), self.freight.value())
         if not ok:
             return
         was_edit = bool(self.editing)
-        if was_edit:
+        if was_edit or self.from_order:
             self.stop_editing()
         inv = trading.get_invoice(self.conn, inv_id)
         if self.main:
@@ -374,6 +455,6 @@ class SalesPage(Page):
             if ok:
                 open_file(p)
         self.offer_email(inv_id, inv)
-        self.lines = []; self.cust = None; self.item_info.setText(""); self.customer.setCurrentIndex(0); self.render()
+        self.lines = []; self.cust = None; self.item_info.setText(""); self.customer.setCurrentIndex(0); self.reset_adj(); self.render()
         self.cust_info.setText(f"<span style='color:{GREEN}'>✓ Saved {inv['inv_no']} – ₹ {money(inv['total'])}. Ready for the next bill.</span>")
         self.search.setFocus()

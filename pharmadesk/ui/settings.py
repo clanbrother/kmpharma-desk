@@ -14,8 +14,9 @@ from .common import Page, ask, card, fill, guard, info, label, make_table, open_
 
 
 class ImportTab(QWidget):
-    def __init__(self, conn, main):
+    def __init__(self, conn, main, only=None, on_done=None):
         super().__init__()
+        self.on_done = on_done
         self.conn, self.main = conn, main
         self.headers, self.rows, self.combos = [], [], {}
         v = QVBoxLayout(self)
@@ -25,10 +26,13 @@ class ImportTab(QWidget):
         top = QHBoxLayout()
         self.kind = QComboBox()
         for k, t in importer.KINDS.items():
-            self.kind.addItem(t, k)
+            if only is None or k in only:
+                self.kind.addItem(t, k)
         self.file = QLineEdit(); self.file.setReadOnly(True); self.file.setPlaceholderText("Choose Excel / CSV / DBF file…")
         self.browse = QPushButton("Choose file…")
-        top.addWidget(label("What is in the file?")); top.addWidget(self.kind); top.addWidget(self.file, 1); top.addWidget(self.browse)
+        self.tpl = QPushButton("Download blank Excel sheet")
+        self.tpl.clicked.connect(self.template)
+        top.addWidget(label("What is in the file?")); top.addWidget(self.kind); top.addWidget(self.file, 1); top.addWidget(self.browse); top.addWidget(self.tpl)
         v.addLayout(top)
         v.addWidget(label("Check that each field matches the right column of your file (we guess it for you):", "muted"))
         self.map_box = QGridLayout(); v.addWidget(card(self.map_box))
@@ -40,6 +44,16 @@ class ImportTab(QWidget):
         b.addWidget(self.update); b.addStretch(1); b.addWidget(self.check); b.addWidget(self.go); v.addLayout(b)
         self.browse.clicked.connect(self.choose); self.kind.currentIndexChanged.connect(self.rebuild_map)
         self.check.clicked.connect(self.analyze); self.go.clicked.connect(self.do_import)
+
+    def template(self):
+        kind = self.kind.currentData()
+        if kind not in importer.TEMPLATES:
+            info(self, "A blank sheet is available for Medicines and Batch-wise stock. For other lists, use the export from your old software."); return
+        p, _ = QFileDialog.getSaveFileName(self, "Save blank sheet", str(Path.home() / f"import_{kind}.xlsx"), "Excel (*.xlsx)")
+        if p:
+            ok, _ = guard(self, importer.write_template, kind, p)
+            if ok:
+                info(self, "Saved. Fill it in Excel (one row per batch), then use 'Choose file…' to bring it in.")
 
     def choose(self):
         p, _ = QFileDialog.getOpenFileName(self, "Open data file", str(Path.home()), "Data files (*.xlsx *.xls *.csv *.dbf *.txt);;All files (*)")
@@ -103,6 +117,8 @@ class ImportTab(QWidget):
                 txt += "\n\nCould not import:\n  • " + "\n  • ".join(res["failed"][:20])
             self.result.setPlainText(txt); self.go.setEnabled(False)
             self.main.toast(f"Imported {res['imported']} records")
+            if self.on_done:
+                self.on_done()
 
 
 class SettingsPage(Page):

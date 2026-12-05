@@ -2,7 +2,7 @@
 from decimal import Decimal
 
 from .core import (
-    BusinessError, D, audit, calc_line, f2, fmt_expiry, is_interstate, next_number, parse_expiry,
+    BusinessError, D, audit, bill_totals, calc_line, eff_disc, f2, fmt_expiry, is_interstate, next_number, parse_expiry,
     r2, today_iso, totals_of,
 )
 from .db import transaction
@@ -176,7 +176,7 @@ def adjust_stock(conn, batch_id: int, delta: int, reason: str, date: str = None)
 # ------------------------------------------------------------ purchase
 
 
-def create_purchase(conn, supplier_id, bill_no, date, lines, narration="", number=None, ignore_id=None):
+def create_purchase(conn, supplier_id, bill_no, date, lines, narration="", number=None, ignore_id=None, td_pct=0, cd_pct=0, freight=0):
     """lines: item_id, batch_no, expiry (MM/YY text or ISO), qty, free_qty, rate, mrp, sale_rate, disc_pct, gst_rate"""
     if not lines:
         raise BusinessError("Add at least one item.")
@@ -206,7 +206,7 @@ def create_purchase(conn, supplier_id, bill_no, date, lines, narration="", numbe
             if exp < date:
                 raise BusinessError(f"{item['name']} batch {ln['batch_no']} is already expired ({fmt_expiry(exp)}).")
             gst = ln.get("gst_rate", item["gst_rate"])
-            c = calc_line(qty, ln["rate"], ln.get("disc_pct") or 0, gst, inter)
+            c = calc_line(qty, ln["rate"], eff_disc(ln.get("disc_pct") or 0, td_pct), gst, inter)
             batch_id = _get_or_make_batch(conn, item["id"], ln["batch_no"], exp, ln.get("mrp") or 0,
                                           ln["rate"], ln.get("sale_rate") or 0)
             _add_stock(conn, batch_id, qty + free)
@@ -222,18 +222,19 @@ def create_purchase(conn, supplier_id, bill_no, date, lines, narration="", numbe
                          (f2(ln["rate"]), f2(ln.get("mrp") or 0), f2(ln.get("mrp") or 0),
                           f2(ln.get("sale_rate") or 0), f2(ln.get("sale_rate") or 0), item["id"]))
             calcs.append(c)
-        t = totals_of(calcs)
+        t = bill_totals(calcs, cd_pct, freight)
         conn.execute(
-            "UPDATE purchase_bills SET taxable=?,cgst=?,sgst=?,igst=?,round_off=?,total=? WHERE id=?",
-            (f2(t["taxable"]), f2(t["cgst"]), f2(t["sgst"]), f2(t["igst"]), f2(t["round_off"]), f2(t["total"]), bid))
+            "UPDATE purchase_bills SET taxable=?,cgst=?,sgst=?,igst=?,round_off=?,total=?,td_pct=?,cd_pct=?,cd_amt=?,freight=? WHERE id=?",
+            (f2(t["taxable"]), f2(t["cgst"]), f2(t["sgst"]), f2(t["igst"]), f2(t["round_off"]), f2(t["total"]),
+             f2(td_pct or 0), f2(cd_pct or 0), f2(t["cd_amt"]), f2(t["freight"]), bid))
         post_ledger(conn, supplier_id, date, "PB", bid, entry_no, credit=t["total"], narration=f"Bill {bill_no}")
         audit(conn, "purchase", f"{entry_no} total {t['total']}")
     return bid
 
 
-def preview_totals(lines, interstate=False):
+def preview_totals(lines, interstate=False, td_pct=0, cd_pct=0, freight=0):
     """Totals for the on-screen summary (lines: qty, rate, disc_pct, gst_rate)."""
-    return totals_of([calc_line(l["qty"], l["rate"], l.get("disc_pct") or 0, l["gst_rate"], interstate) for l in lines])
+    return bill_totals([calc_line(l["qty"], l["rate"], eff_disc(l.get("disc_pct") or 0, td_pct), l["gst_rate"], interstate) for l in lines], cd_pct, freight)
 
 
 def cancel_purchase(conn, bill_id: int, reason: str = ""):
@@ -263,7 +264,7 @@ def credit_check(conn, customer_id: int, new_amount) -> dict:
     return {"balance": bal, "limit": limit, "after": after, "exceeded": bool(limit and after > limit)}
 
 
-def create_sale(conn, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", number=None):
+def create_sale(conn, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", number=None, td_pct=0, cd_pct=0, freight=0):
     """lines: item_id, batch_id, qty, free_qty, rate, mrp, disc_pct, gst_rate (optional)"""
     if not lines:
         raise BusinessError("Add at least one item.")
@@ -290,7 +291,7 @@ def create_sale(conn, customer_id, date, lines, salesman_id=None, pay_mode="CRED
             _take_stock(conn, b["id"], qty + free)
             gst = ln.get("gst_rate", b["item_gst"])
             rate = ln.get("rate") if ln.get("rate") not in (None, "") else b["sale_rate"]
-            c = calc_line(qty, rate, ln.get("disc_pct") or 0, gst, inter)
+            c = calc_line(qty, rate, eff_disc(ln.get("disc_pct") or 0, td_pct), gst, inter)
             conn.execute(
                 "INSERT INTO sales_lines(invoice_id,item_id,batch_id,qty,free_qty,rate,mrp,disc_pct,gst_rate,"
                 "taxable,cgst,sgst,igst,amount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -299,10 +300,11 @@ def create_sale(conn, customer_id, date, lines, salesman_id=None, pay_mode="CRED
                  f2(c["igst"]), f2(c["amount"])))
             stock_move(conn, date, b["item_id"], b["id"], 0, qty + free, "SI", inv_id, inv_no)
             calcs.append(c)
-        t = totals_of(calcs)
+        t = bill_totals(calcs, cd_pct, freight)
         conn.execute(
-            "UPDATE sales_invoices SET taxable=?,cgst=?,sgst=?,igst=?,round_off=?,total=? WHERE id=?",
-            (f2(t["taxable"]), f2(t["cgst"]), f2(t["sgst"]), f2(t["igst"]), f2(t["round_off"]), f2(t["total"]), inv_id))
+            "UPDATE sales_invoices SET taxable=?,cgst=?,sgst=?,igst=?,round_off=?,total=?,td_pct=?,cd_pct=?,cd_amt=?,freight=? WHERE id=?",
+            (f2(t["taxable"]), f2(t["cgst"]), f2(t["sgst"]), f2(t["igst"]), f2(t["round_off"]), f2(t["total"]),
+             f2(td_pct or 0), f2(cd_pct or 0), f2(t["cd_amt"]), f2(t["freight"]), inv_id))
         post_ledger(conn, customer_id, date, "SI", inv_id, inv_no, debit=t["total"], narration=narration)
         if pay_mode != "CREDIT":
             from .accounts import save_receipt
@@ -458,18 +460,18 @@ def _editable(conn, table, doc_id, label):
     return r
 
 
-def edit_sale(conn, inv_id, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration=""):
+def edit_sale(conn, inv_id, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", td_pct=0, cd_pct=0, freight=0):
     """Replace a saved invoice: old one is cancelled (stock restored), a new one is saved under the SAME number."""
     with transaction(conn):
         old = _editable(conn, "sales_invoices", inv_id, "Invoice")
         cancel_sale(conn, inv_id, "Edited")
         conn.execute("UPDATE sales_invoices SET inv_no=? WHERE id=?", (f"{old['inv_no']}~edited{inv_id}", inv_id))
-        new_id = create_sale(conn, customer_id, date, lines, salesman_id, pay_mode, narration, number=old["inv_no"])
+        new_id = create_sale(conn, customer_id, date, lines, salesman_id, pay_mode, narration, number=old["inv_no"], td_pct=td_pct, cd_pct=cd_pct, freight=freight)
         audit(conn, "sale_edit", old["inv_no"])
     return new_id
 
 
-def edit_purchase(conn, bill_id, supplier_id, bill_no, date, lines, narration=""):
+def edit_purchase(conn, bill_id, supplier_id, bill_no, date, lines, narration="", td_pct=0, cd_pct=0, freight=0):
     with transaction(conn):
         old = _editable(conn, "purchase_bills", bill_id, "Purchase")
         batch_ids = [r[0] for r in conn.execute("SELECT DISTINCT batch_id FROM purchase_lines WHERE bill_id=?", (bill_id,))]
@@ -478,7 +480,7 @@ def edit_purchase(conn, bill_id, supplier_id, bill_no, date, lines, narration=""
             _add_stock(conn, b, pad)
         cancel_purchase(conn, bill_id, "Edited")
         conn.execute("UPDATE purchase_bills SET entry_no=? WHERE id=?", (f"{old['entry_no']}~edited{bill_id}", bill_id))
-        new_id = create_purchase(conn, supplier_id, bill_no, date, lines, narration, number=old["entry_no"], ignore_id=bill_id)
+        new_id = create_purchase(conn, supplier_id, bill_no, date, lines, narration, number=old["entry_no"], ignore_id=bill_id, td_pct=td_pct, cd_pct=cd_pct, freight=freight)
         for b in batch_ids:
             row = conn.execute("SELECT b.qty, b.batch_no, i.name FROM batches b JOIN items i ON i.id=b.item_id WHERE b.id=?", (b,)).fetchone()
             if row["qty"] < pad:

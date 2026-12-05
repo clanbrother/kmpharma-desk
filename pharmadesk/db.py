@@ -188,6 +188,26 @@ MIGRATIONS: list = [
     "CREATE INDEX IF NOT EXISTS ix_sl_item ON sales_lines(item_id)",
     "CREATE INDEX IF NOT EXISTS ix_si_cust ON sales_invoices(customer_id, date)",
     "CREATE INDEX IF NOT EXISTS ix_pb_sup ON purchase_bills(supplier_id, date)",
+    "ALTER TABLE sales_invoices ADD COLUMN td_pct REAL DEFAULT 0",
+    "ALTER TABLE sales_invoices ADD COLUMN cd_pct REAL DEFAULT 0",
+    "ALTER TABLE sales_invoices ADD COLUMN cd_amt REAL DEFAULT 0",
+    "ALTER TABLE sales_invoices ADD COLUMN freight REAL DEFAULT 0",
+    "ALTER TABLE purchase_bills ADD COLUMN td_pct REAL DEFAULT 0",
+    "ALTER TABLE purchase_bills ADD COLUMN cd_pct REAL DEFAULT 0",
+    "ALTER TABLE purchase_bills ADD COLUMN cd_amt REAL DEFAULT 0",
+    "ALTER TABLE purchase_bills ADD COLUMN freight REAL DEFAULT 0",
+    "ALTER TABLE parties ADD COLUMN stop_days INTEGER DEFAULT 0",
+    """CREATE TABLE IF NOT EXISTS orders(
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('SO','PO','DC','PF')),
+        doc_no TEXT NOT NULL UNIQUE, date TEXT NOT NULL, party_id INTEGER NOT NULL REFERENCES parties(id),
+        status TEXT DEFAULT 'OPEN', narration TEXT, converted_to TEXT,
+        taxable REAL DEFAULT 0, cgst REAL DEFAULT 0, sgst REAL DEFAULT 0, igst REAL DEFAULT 0, round_off REAL DEFAULT 0, total REAL DEFAULT 0,
+        interstate INTEGER DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS order_lines(
+        id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id), item_id INTEGER NOT NULL REFERENCES items(id),
+        batch_id INTEGER, qty INTEGER NOT NULL, free_qty INTEGER DEFAULT 0, rate REAL DEFAULT 0, disc_pct REAL DEFAULT 0,
+        gst_rate REAL DEFAULT 12, taxable REAL DEFAULT 0, cgst REAL DEFAULT 0, sgst REAL DEFAULT 0, igst REAL DEFAULT 0, amount REAL DEFAULT 0)""",
+    "CREATE INDEX IF NOT EXISTS ix_ol_order ON order_lines(order_id)",
 ]
 
 

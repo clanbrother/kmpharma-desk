@@ -65,6 +65,15 @@ def load_doc(conn, kind, doc_id):
                     extra=f"Reason: {d['reason'] or '–'}" + ("   ·   put back in stock" if d["kind"] == "SR" and d["restock"] else ""))
         lines = [[l["item"], l["batch_no"], fmt_expiry(l["expiry"]), l["qty"], "", f"{l['rate']:.2f}",
                   f"{l['disc_pct']:g}" if l["disc_pct"] else "", f"{l['gst_rate']:g}", money(l["amount"])] for l in d["lines"]]
+    adj = []
+    if d.get("td_pct"):
+        adj.append(f"Trade discount {d['td_pct']:g}%")
+    if d.get("cd_amt"):
+        adj.append(f"Cash discount −{d['cd_amt']:,.2f} ({d['cd_pct']:g}%)")
+    if d.get("freight"):
+        adj.append(f"Freight +{d['freight']:,.2f}")
+    if adj:
+        head["extra"] += "   ·   " + "   ·   ".join(adj)
     head.update(date=d["date"], status=d["status"], historical=bool(d.get("historical")), cancel_reason=d.get("cancel_reason"),
                 taxable=d["taxable"], gst=d["cgst"] + d["sgst"] + d["igst"], round_off=d["round_off"], total=d["total"], lines=lines, raw=d)
     return head

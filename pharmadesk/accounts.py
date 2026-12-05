@@ -141,3 +141,15 @@ def ageing(conn, party_type="C", as_on=None):
         out.append({"party_id": p["id"], "name": p["name"], "phone": p["phone"], **{k: float(r2(v)) for k, v in b.items()},
                     "billed": float(r2(billed)), "on_account": float(r2(D(bal) - D(billed))), "balance": bal})
     return out
+
+
+def save_receipts_batch(conn, date, mode, rows):
+    """Several customers paying at once (e.g. a salesman's day collection). rows: [(party_id, amount, ref)].
+    Each becomes its own receipt that settles that customer's oldest bills first. All-or-nothing."""
+    if not rows:
+        raise BusinessError("Add at least one customer.")
+    ids = []
+    with transaction(conn):
+        for party_id, amount, ref in rows:
+            ids.append(save_receipt(conn, party_id, date, amount, mode, ref or "", "Multi-customer receipt"))
+    return ids

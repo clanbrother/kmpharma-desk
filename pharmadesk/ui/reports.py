@@ -15,6 +15,13 @@ REPORTS = [
     ("Low stock", "low", ""), ("Customer ledger", "ledger_c", "dates+customer"), ("Supplier ledger", "ledger_s", "dates+supplier"),
     ("Salesman-wise sales", "salesman", "dates"), ("Top selling medicines", "top", "dates"),
     ("Schedule H / H1 / X register", "sched", "dates"),
+    ("GST – HSN-wise sales", "hsn_s", "dates"), ("GST – HSN-wise purchase", "hsn_p", "dates"), ("GST – day-wise sales summary", "gst_day", "dates"),
+    ("GST – output vs input (net payable)", "gst_net", "dates"), ("GSTR-1 data – B2B invoices", "b2b", "dates"), ("GSTR-1 data – B2C summary", "b2c", "dates"),
+    ("Sales return register (credit notes)", "srr", "dates"), ("Purchase return register (debit notes)", "prr", "dates"),
+    ("Customer-wise sales", "cust_sales", "dates"), ("Supplier-wise purchase", "sup_purch", "dates"), ("Area-wise sales", "area_sales", "dates"),
+    ("Receipts register (collection)", "rcpt", "dates"), ("Payments register", "pay", "dates"), ("Trial balance", "tb", ""),
+    ("Item ledger (stock movement)", "item_led", "dates+item"), ("Offer / scheme list", "offers", ""),
+    ("List – customers", "m_cust", ""), ("List – suppliers", "m_sup", ""), ("List – medicines", "m_items", ""),
 ]
 
 
@@ -35,7 +42,11 @@ class ReportsPage(Page):
         self.cust = PartyCombo(conn, "C"); self.sup = PartyCombo(conn, "S")
         self.go = QPushButton("Show"); self.go.setObjectName("primary")
         self.boxes = {}
-        for t, w in (("From", self.d1), ("To", self.d2), ("Customer", self.cust), ("Supplier", self.sup)):
+        from .common import ItemSearch
+        self.item_id = None
+        self.item = ItemSearch(conn, lambda: today_iso()); self.item.setMinimumWidth(260)
+        self.item.picked.connect(lambda x: (setattr(self, "item_id", x["id"]), self.item.setText(x["name"]), self.run()))
+        for t, w in (("From", self.d1), ("To", self.d2), ("Customer", self.cust), ("Supplier", self.sup), ("Medicine", self.item)):
             holder = QWidget(); col = QVBoxLayout(holder); col.setContentsMargins(0, 0, 0, 0); col.setSpacing(2)
             col.addWidget(label(t, "muted")); col.addWidget(w); bar.addWidget(holder); self.boxes[w] = holder
         bar.addWidget(self.go); bar.addStretch(1)
@@ -73,7 +84,7 @@ class ReportsPage(Page):
     def pick(self, row):
         need = REPORTS[row][2] if row >= 0 else ""
         self.d1.parentWidget()
-        for w, show in ((self.d1, "dates" in need), (self.d2, "dates" in need), (self.cust, "customer" in need), (self.sup, "supplier" in need)):
+        for w, show in ((self.d1, "dates" in need), (self.d2, "dates" in need), (self.cust, "customer" in need), (self.sup, "supplier" in need), (self.item, "item" in need)):
             self.boxes[w].setVisible(show)
         self.run()
 
@@ -102,6 +113,27 @@ class ReportsPage(Page):
                 res = reports.party_ledger(c, self.sup.party_id(), d1, d2)
             elif k == "salesman": res = reports.salesman_sales(c, d1, d2)
             elif k == "top": res = reports.top_items(c, d1, d2)
+            elif k == "hsn_s": res = reports.hsn_sales(c, d1, d2)
+            elif k == "hsn_p": res = reports.hsn_purchase(c, d1, d2)
+            elif k == "gst_day": res = reports.gst_daywise(c, d1, d2)
+            elif k == "gst_net": res = reports.gst_net_payable(c, d1, d2)
+            elif k == "b2b": res = reports.gstr1_b2b(c, d1, d2)
+            elif k == "b2c": res = reports.gstr1_b2c(c, d1, d2)
+            elif k == "srr": res = reports.sales_return_register(c, d1, d2)
+            elif k == "prr": res = reports.purchase_return_register(c, d1, d2)
+            elif k == "cust_sales": res = reports.customerwise_sales(c, d1, d2)
+            elif k == "sup_purch": res = reports.supplierwise_purchase(c, d1, d2)
+            elif k == "area_sales": res = reports.areawise_sales(c, d1, d2)
+            elif k == "rcpt": res = reports.collection_register(c, d1, d2, "RC")
+            elif k == "pay": res = reports.collection_register(c, d1, d2, "PY")
+            elif k == "tb": res = reports.trial_balance(c, d2)
+            elif k == "item_led":
+                if not self.item_id: self.note.setText("Type a medicine name above and pick it."); fill(self.table, []); return
+                res = reports.item_ledger(c, self.item_id, d1, d2)
+            elif k == "offers": res = reports.offer_list(c)
+            elif k == "m_cust": res = reports.masters_listing(c, "customers")
+            elif k == "m_sup": res = reports.masters_listing(c, "suppliers")
+            elif k == "m_items": res = reports.masters_listing(c, "items")
             else: res = reports.scheduled_register(c, d1, d2)
         except Exception as e:  # report problems must never crash the app
             self.note.setText(f"Could not build this report: {e}"); return
@@ -174,7 +206,7 @@ class DashboardPage(Page):
         hv = QVBoxLayout(); hv.setSpacing(2)
         self.head = label("", "h1"); self.sub = label("", "muted"); hv.addWidget(self.head); hv.addWidget(self.sub)
         head.addLayout(hv); head.addStretch(1)
-        for t, idx, prim in (("New sales bill · F2", 1, True), ("New purchase · F3", 2, False), ("Receive payment · F4", 5, False)):
+        for t, idx, prim in (("New sales bill · F2", 1, True), ("New purchase · F3", 2, False), ("Receive payment · F4", 6, False)):
             b = QPushButton(t); b.setObjectName("primary" if prim else ""); b.clicked.connect(lambda _=False, i=idx: self.main.go(i)); head.addWidget(b)
         root.addLayout(head)
 
@@ -233,10 +265,10 @@ class DashboardPage(Page):
             w = self.attn.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        rows = [(d["expired_count"], "Expired batches", f"₹ {money(d['expired_value'])} to return or write off", RED, "#fbe3df", 6),
-                (d["expiring_3m"], "Expiring in 90 days", f"₹ {money(d['expiring_value'])} at risk", AMBER, "#fbefd5", 6),
-                (d["low_stock"], "Below reorder level", "Make a purchase list", AMBER, "#fbefd5", 6),
-                (d["overdue60_count"], "Overdue over 60 days", f"₹ {money(d['overdue60_amount'])} outstanding", RED, "#fbe3df", 7)]
+        rows = [(d["expired_count"], "Expired batches", f"₹ {money(d['expired_value'])} to return or write off", RED, "#fbe3df", 7),
+                (d["expiring_3m"], "Expiring in 90 days", f"₹ {money(d['expiring_value'])} at risk", AMBER, "#fbefd5", 7),
+                (d["low_stock"], "Below reorder level", "Make a purchase list", AMBER, "#fbefd5", 7),
+                (d["overdue60_count"], "Overdue over 60 days", f"₹ {money(d['overdue60_amount'])} outstanding", RED, "#fbe3df", 8)]
         for r in rows:
             self.attn.addWidget(self._attn_row(*r))
         c, r = reports.expiry_report(self.conn, 3)

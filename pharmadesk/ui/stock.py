@@ -1,6 +1,6 @@
 """Stock & expiry screen (F6)."""
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from .. import masters, trading
 from ..core import fmt_expiry, month_end_iso, today_iso
@@ -20,7 +20,8 @@ class StockPage(Page):
         for l, v in (("In stock", "stock"), ("Expiring in 3 months", "exp3"), ("Expired", "expired"), ("Low stock", "low"), ("Out of stock batches", "zero")):
             self.filter.addItem(l, v)
         self.adj = QPushButton("Adjust stock…"); self.opening = QPushButton("Add opening stock…")
-        top.addWidget(self.search); top.addWidget(self.filter); top.addStretch(1); top.addWidget(self.adj); top.addWidget(self.opening)
+        self.imp = QPushButton("Import stock from Excel / CSV…"); self.imp.setObjectName("primary")
+        top.addWidget(self.search); top.addWidget(self.filter); top.addStretch(1); top.addWidget(self.adj); top.addWidget(self.opening); top.addWidget(self.imp)
         root.addLayout(top)
         self.summary = QLabel(""); root.addWidget(self.summary)
         self.table = make_table(["Medicine", "Company", "Batch", "Expiry", "Qty", "MRP", "PTR", "Cost", "Value at cost", "Rack"],
@@ -28,6 +29,15 @@ class StockPage(Page):
         root.addWidget(self.table, 1)
         self.search.textChanged.connect(self.refresh); self.filter.currentIndexChanged.connect(self.refresh)
         self.adj.clicked.connect(self.adjust); self.opening.clicked.connect(self.add_opening)
+        self.imp.clicked.connect(self.import_stock)
+
+    def import_stock(self):
+        from .settings import ImportTab
+        dlg = QDialog(self); dlg.setWindowTitle("Import stock from Excel / CSV"); dlg.resize(1000, 640)
+        v = QVBoxLayout(dlg)
+        tab = ImportTab(self.conn, self.main, only=("stock", "items"), on_done=lambda: (dlg.accept(), self.refresh()))
+        v.addWidget(tab)
+        dlg.exec(); self.refresh()
 
     def refresh(self, *_):
         today = today_iso()

@@ -125,7 +125,7 @@ def _save_extra(conn, table, rid, data, text_cols, num_cols=()):
 def save_party(conn, data: dict) -> int:
     pid = _save_party(conn, data)
     with transaction(conn):
-        _save_extra(conn, "parties", pid, data, PARTY_EXTRA, ("cd_percent",))
+        _save_extra(conn, "parties", pid, data, PARTY_EXTRA, ("cd_percent", "stop_days"))
     return pid
 
 

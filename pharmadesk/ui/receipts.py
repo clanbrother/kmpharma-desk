@@ -83,6 +83,71 @@ class _Entry(QWidget):
             self.amount.setValue(0); self.ref.clear(); self.narr.clear(); self._pid = -1; self.load()
 
 
+class _Multi(QWidget):
+    """Several customers paying on the same day: add them one by one, save all together."""
+
+    def __init__(self, conn, main):
+        super().__init__()
+        self.conn, self.main, self.rows = conn, main, []
+        v = QVBoxLayout(self); v.setSpacing(10)
+        v.addWidget(label("Add each customer and the amount they paid. Every receipt settles that customer's oldest bills first.", "muted"))
+        top = QHBoxLayout()
+        self.date = date_edit(); self.mode = QComboBox(); self.mode.addItems(["Cash", "UPI", "Cheque", "Bank transfer"])
+        for t, w in (("Date", self.date), ("Mode", self.mode)):
+            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col)
+        top.addStretch(1); v.addLayout(top)
+        row = QHBoxLayout()
+        self.party = PartyCombo(conn, "C"); self.party.setMinimumWidth(320)
+        self.amount = QDoubleSpinBox(); self.amount.setRange(0, 99999999); self.amount.setDecimals(2); self.amount.setButtonSymbols(QDoubleSpinBox.NoButtons)
+        self.ref = QLineEdit(); self.ref.setPlaceholderText("Cheque / ref no (optional)")
+        self.add = QPushButton("Add  ↵"); self.add.setObjectName("primary")
+        for t, w in (("Customer", self.party), ("Amount ₹", self.amount), ("Reference", self.ref)):
+            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); row.addLayout(col)
+        row.addWidget(self.add, 0, Qt.AlignBottom); v.addLayout(row)
+        self.table = make_table(["#", "Customer", "Amount", "Reference"], [40, 420, 130, 200], stretch=1); v.addWidget(self.table, 1)
+        b = QHBoxLayout(); self.rem = QPushButton("Remove line"); self.rem.setObjectName("danger")
+        self.total = QLabel(""); self.save_btn = QPushButton("Save all receipts"); self.save_btn.setObjectName("primary")
+        b.addWidget(self.rem); b.addStretch(1); b.addWidget(self.total); b.addWidget(self.save_btn); v.addLayout(b)
+        self.add.clicked.connect(self.add_row); self.amount.lineEdit().returnPressed.connect(self.add_row)
+        self.rem.clicked.connect(self.remove); self.save_btn.clicked.connect(self.save)
+
+    def reload(self):
+        self.party.reload()
+
+    def add_row(self):
+        pid = self.party.party_id()
+        if not pid:
+            warn(self, "Choose the customer."); return
+        if self.amount.value() <= 0:
+            warn(self, "Enter the amount."); return
+        self.rows.append((pid, self.party.currentText(), self.amount.value(), self.ref.text().strip()))
+        self.party.setCurrentIndex(0); self.amount.setValue(0); self.ref.clear(); self.render(); self.party.setFocus()
+
+    def remove(self):
+        r = self.table.currentRow()
+        if 0 <= r < len(self.rows):
+            del self.rows[r]; self.render()
+
+    def render(self):
+        fill(self.table, [[i, r[1], f"{r[2]:,.2f}", r[3]] for i, r in enumerate(self.rows, 1)], numeric_cols=(0, 2))
+        self.total.setText(f"<b style='font-size:18px'>₹ {money(sum(r[2] for r in self.rows))}</b>  ·  {len(self.rows)} customers" if self.rows else "")
+
+    def save(self):
+        if not self.rows:
+            warn(self, "Add at least one customer."); return
+        mode = {"Cash": "CASH", "UPI": "UPI", "Cheque": "CHEQUE", "Bank transfer": "NEFT"}[self.mode.currentText()]
+        ok, ids = guard(self, accounts.save_receipts_batch, self.conn, qdate_to_iso(self.date.date()), mode, [(r[0], r[2], r[3]) for r in self.rows])
+        if ok:
+            if self.main:
+                self.main.toast(f"{len(ids)} receipts saved")
+            self.rows = []; self.render()
+            pg = self.parent()
+            while pg is not None and not isinstance(pg, ReceiptsPage):
+                pg = pg.parent()
+            if pg:
+                pg.refresh()
+
+
 class ReceiptsPage(Page):
     def __init__(self, conn, main=None):
         super().__init__(conn, main)
@@ -90,7 +155,8 @@ class ReceiptsPage(Page):
         root.addLayout(self.title_bar("Receipts & payments", "Record money received from customers and paid to suppliers."))
         self.tabs = QTabWidget()
         self.rc = _Entry(conn, "C", main); self.py = _Entry(conn, "S", main)
-        self.tabs.addTab(self.rc, "Receipt from customer"); self.tabs.addTab(self.py, "Payment to supplier")
+        self.multi = _Multi(conn, main)
+        self.tabs.addTab(self.rc, "Receipt from customer"); self.tabs.addTab(self.multi, "Multi-customer receipt"); self.tabs.addTab(self.py, "Payment to supplier")
         root.addWidget(self.tabs, 2)
         root.addWidget(label("Recent entries", "muted"))
         self.recent = make_table(["Doc no", "Date", "Party", "Mode", "Amount", "Status"], [140, 100, 300, 100, 110, 100], stretch=2)
@@ -101,7 +167,7 @@ class ReceiptsPage(Page):
         self._ids = []
 
     def refresh(self):
-        self.rc.reload(); self.py.reload()
+        self.rc.reload(); self.py.reload(); self.multi.reload()
         rows = self.conn.execute("SELECT r.id, r.doc_no, r.date, p.name, r.mode, r.amount, r.status FROM receipts r JOIN parties p ON p.id=r.party_id "
                                  "ORDER BY r.date DESC, r.id DESC LIMIT 40").fetchall()
         self._ids = [r["id"] for r in rows]

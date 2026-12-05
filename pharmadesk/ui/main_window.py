@@ -12,6 +12,7 @@ from .. import APP_NAME, APP_VERSION, auth, backup, masters, updater
 from .common import GREEN, Page, label, warn
 from .bills import BillsPage
 from .masters import MastersPage
+from .orders import OrdersPage
 from .purchase import PurchasePage, ReturnsPage
 from .receipts import ReceiptsPage
 from .reports import DashboardPage, ReportsPage
@@ -48,7 +49,7 @@ class LoginDialog(QDialog):
 
 
 NAV = [("Dashboard", DashboardPage, ""), ("Sales", SalesPage, "F2"), ("Purchase", PurchasePage, "F3"), ("Returns", ReturnsPage, "F5"),
-       ("Saved bills", BillsPage, "F9"), ("Receipts & Payments", ReceiptsPage, "F4"), ("Stock & Expiry", StockPage, "F6"), ("Reports", ReportsPage, "F7"),
+       ("Saved bills", BillsPage, "F9"), ("Orders & challans", OrdersPage, "F11"), ("Receipts & Payments", ReceiptsPage, "F4"), ("Stock & Expiry", StockPage, "F6"), ("Reports", ReportsPage, "F7"),
        ("Masters", MastersPage, "F8"), ("Settings", SettingsPage, "")]
 
 
@@ -185,6 +186,15 @@ class MainWindow(QMainWindow):
         self.go(idx)
         page = self.pages[idx]
         getattr(page, {"S": "load_invoice", "P": "load_bill", "R": "load_return"}[kind])(doc_id)
+
+    def convert_order(self, order_id):
+        """Turn an order / challan / pro-forma into a bill on the normal entry screen."""
+        from .. import orders
+        kind = orders.get_order(self.conn, order_id)["kind"]
+        idx = 2 if kind == "PO" else 1
+        self.go(idx)
+        page = self.pages[idx]
+        page.load_order(order_id)
 
     def toast(self, text):
         self.statusBar().showMessage("✔ " + text, 6000)

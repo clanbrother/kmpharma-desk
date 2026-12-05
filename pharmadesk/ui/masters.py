@@ -112,9 +112,9 @@ class MastersPage(Page):
         fields = [("name", "Name", "text", None), ("address", "Address", "multiline", None), ("area", "Area (e.g. Manali, T. Nagar)", "text", None), ("city", "City", "text", None),
                   ("state_code", "State code (Tamil Nadu = 33)", "text", None), ("gstin", "GSTIN", "text", None),
                   ("phone", "Phone", "text", None), ("email", "Email (to send invoices)", "text", None), ("dl_no", "Drug licence no", "text", None),
-                  ("credit_limit", "Credit limit (₹, 0 = none)", "num", None), ("credit_days", "Credit days", "int", None),
+                  ("credit_limit", "Credit limit (₹, 0 = none)", "num", None), ("credit_days", "Credit days", "int", None), ("stop_days", "Stop billing if a bill is overdue by (days, 0 = never)", "int", None),
                   ("pincode", "Pincode", "text", None), ("mobile", "Mobile", "text", None), ("contact_person", "Contact person", "text", None),
-                  ("pan", "PAN", "text", None), ("fssai", "FSSAI no", "text", None), ("category", "Category", "text", None), ("cd_percent", "Cash discount %", "num", None)]
+                  ("pan", "PAN", "text", None), ("fssai", "FSSAI no", "text", None), ("category", "Category", "text", None), ("cd_percent", "Usual cash discount % on bills", "num", None)]
         if t == "C":
             fields += [("salesman_id", "Salesman", "combo", sm), ("give_free", "Give free scheme to this customer", "check", None)]
         fields.append(("active", "Active", "check", None))

@@ -171,6 +171,27 @@ def totals_of(lines: list) -> dict:
     }
 
 
+def eff_disc(disc_pct, td_pct=0):
+    """Line discount combined with the bill's trade discount (both come off the rate before GST)."""
+    if not td_pct:
+        return disc_pct or 0
+    return float(Decimal(100) - (Decimal(100) - D(disc_pct or 0)) * (Decimal(100) - D(td_pct)) / Decimal(100))
+
+
+def bill_totals(lines: list, cd_pct=0, freight=0) -> dict:
+    """Totals with bill-level cash discount (taken off the amount payable) and freight (added after tax)."""
+    taxable = sum((x["taxable"] for x in lines), Decimal("0"))
+    cgst = sum((x["cgst"] for x in lines), Decimal("0"))
+    sgst = sum((x["sgst"] for x in lines), Decimal("0"))
+    igst = sum((x["igst"] for x in lines), Decimal("0"))
+    gross = taxable + cgst + sgst + igst
+    cd_amt = r2(gross * D(cd_pct or 0) / Decimal(100))
+    raw = gross - cd_amt + D(freight or 0)
+    total = raw.quantize(Decimal("1"), ROUND_HALF_UP)
+    return {"taxable": r2(taxable), "cgst": r2(cgst), "sgst": r2(sgst), "igst": r2(igst), "cd_amt": cd_amt,
+            "freight": r2(D(freight or 0)), "round_off": r2(total - raw), "total": r2(total)}
+
+
 def next_number(conn, kind: str, date_iso: str) -> str:
     """e.g. S/26-27/00001. Numbers restart each financial year."""
     fy = fy_of(date_iso)

@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QRadioButton, QSpinBox, QVBoxLayout,
 )
 
-from .. import masters, trading
+from .. import masters, orders, trading
 from ..core import BusinessError, fmt_expiry, is_interstate, parse_expiry
 from .common import (
     AMBER, GREEN, RED, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label, make_table, money,
@@ -34,6 +34,7 @@ class PurchasePage(Page):
         super().__init__(conn, main)
         self.lines, self.cur = [], None
         self.editing = None
+        self.from_po = None
         root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24); root.setSpacing(14)
         root.addLayout(self.title_bar("Purchase entry", "Enter the supplier's bill. Stock is added batch-wise."))
         self.banner = _banner(); root.addWidget(self.banner)
@@ -68,8 +69,14 @@ class PurchasePage(Page):
         root.addWidget(self.table, 1)
         bot = QHBoxLayout()
         self.edit_btn = QPushButton("Change line")
-        self.del_btn = QPushButton("Remove line  (Del)"); self.del_btn.setObjectName("danger")
-        bot.addWidget(self.edit_btn); bot.addWidget(self.del_btn); bot.addStretch(1)
+        self.del_btn = QPushButton("Remove line"); self.del_btn.setObjectName("danger")
+        bot.addWidget(self.edit_btn); bot.addWidget(self.del_btn)
+        self.td, self.cd, self.freight = _spin(100, 2), _spin(100, 2), _spin(999999, 2)
+        for w in (self.td, self.cd, self.freight):
+            w.setMaximumWidth(86); w.valueChanged.connect(lambda _: self.render())
+        for t, w in (("Trade disc %", self.td), ("Cash disc %", self.cd), ("Freight ₹", self.freight)):
+            col = QVBoxLayout(); col.setSpacing(0); col.addWidget(label(t, "muted")); col.addWidget(w); bot.addLayout(col)
+        bot.addStretch(1)
         self.totals = QLabel(""); bot.addWidget(self.totals)
         self.save_btn = QPushButton("Save purchase  (F10)"); self.save_btn.setObjectName("primary")
         bot.addWidget(self.save_btn); root.addLayout(bot)
@@ -162,6 +169,9 @@ class PurchasePage(Page):
             warn(self, "This purchase cannot be edited."); return
         self.editing = bill_id
         self.supplier.reload(); self.supplier.set_party(b["supplier_id"])
+        self.td.blockSignals(True); self.cd.blockSignals(True); self.freight.blockSignals(True)
+        self.td.setValue(b.get("td_pct") or 0); self.cd.setValue(b.get("cd_pct") or 0); self.freight.setValue(b.get("freight") or 0)
+        self.td.blockSignals(False); self.cd.blockSignals(False); self.freight.blockSignals(False)
         self.bill_no.setText(b["bill_no"]); self.date.setDate(QDate.fromString(b["date"], "yyyy-MM-dd")); self.bill_total.setValue(0)
         self.lines = [dict(item_id=l["item_id"], name=l["item"], batch_no=l["batch_no"], expiry=l["expiry"], qty=l["qty"], free_qty=l["free_qty"],
                            rate=l["rate"], mrp=l["mrp"], sale_rate=l["sale_rate"] or 0, disc_pct=l["disc_pct"], gst_rate=l["gst_rate"]) for l in b["lines"]]
@@ -171,19 +181,36 @@ class PurchasePage(Page):
         self.save_btn.setText("Save changes  (F10)")
         self.render()
 
+    def load_order(self, order_id):
+        """Receive goods against a purchase order: supplier is filled in, ordered items are listed for reference."""
+        o = orders.get_order(self.conn, order_id)
+        if o["status"] != "OPEN":
+            warn(self, "This purchase order is already received or cancelled."); return
+        self.stop_editing()
+        self.supplier.reload(); self.supplier.set_party(o["party_id"])
+        self.from_po = order_id
+        items = "; ".join(f"{l['item']} × {l['qty']}" + (f" (+{l['free_qty']} free)" if l["free_qty"] else "") + f" @ {l['rate']:.2f}" for l in o["lines"])
+        self.banner.setText(f"📄 <b>Receiving against {o['doc_no']}</b> – ordered: {items}.<br>Enter the supplier's bill and each batch received, then Save. "
+                            f"The order closes once saved. &nbsp; <a href='#'>Cancel</a>")
+        self.banner.show()
+
     def stop_editing(self):
-        self.editing = None; self.banner.hide(); self.save_btn.setText("Save purchase  (F10)")
-        self.lines = []; self.bill_no.clear(); self.bill_total.setValue(0); self.search.clear(); self.render()
+        self.editing = None; self.from_po = None; self.banner.hide(); self.save_btn.setText("Save purchase  (F10)")
+        self.lines = []; self.bill_no.clear(); self.bill_total.setValue(0); self.search.clear(); self._reset_adj(); self.render()
+
+    def _reset_adj(self):
+        for w in (self.td, self.cd, self.freight):
+            w.blockSignals(True); w.setValue(0); w.blockSignals(False)
 
     def render(self):
         rows = []
         for i, l in enumerate(self.lines, 1):
-            amt = trading.preview_totals([l], self.interstate())["total"]
+            amt = trading.preview_totals([l], self.interstate(), self.td.value())["total"]
             rows.append([i, l["name"], l["batch_no"], fmt_expiry(l["expiry"]), l["qty"], l["free_qty"] or "", f"{l['rate']:.2f}", f"{l['mrp']:.2f}",
                          f"{l['sale_rate']:.2f}", f"{l['disc_pct']:g}" if l["disc_pct"] else "", f"{l['gst_rate']:g}", money(amt)])
         fill(self.table, rows, numeric_cols=(0, 4, 5, 6, 7, 8, 9, 10, 11))
         if self.lines:
-            t = trading.preview_totals(self.lines, self.interstate())
+            t = trading.preview_totals(self.lines, self.interstate(), self.td.value(), self.cd.value(), self.freight.value())
             diff = ""
             if self.bill_total.value():
                 d = round(self.bill_total.value() - float(t["total"]), 2)
@@ -200,20 +227,25 @@ class PurchasePage(Page):
             warn(self, "Choose the supplier."); return
         if not self.lines:
             warn(self, "Add at least one medicine."); return
-        t = trading.preview_totals(self.lines, self.interstate())
+        t = trading.preview_totals(self.lines, self.interstate(), self.td.value(), self.cd.value(), self.freight.value())
         if self.bill_total.value() and abs(self.bill_total.value() - float(t["total"])) > 1:
             if not ask(self, f"Your total ₹ {money(t['total'])} differs from the supplier's bill ₹ {self.bill_total.value():,.2f}.\n\nSave anyway?", "Totals differ", "Save anyway", "Go back"):
                 return
         if self.editing:
-            ok, bid = guard(self, trading.edit_purchase, self.conn, self.editing, sid, self.bill_no.text(), qdate_to_iso(self.date.date()), self.lines)
+            ok, bid = guard(self, trading.edit_purchase, self.conn, self.editing, sid, self.bill_no.text(), qdate_to_iso(self.date.date()), self.lines,
+                             "", self.td.value(), self.cd.value(), self.freight.value())
         else:
-            ok, bid = guard(self, trading.create_purchase, self.conn, sid, self.bill_no.text(), qdate_to_iso(self.date.date()), self.lines)
+            ok, bid = guard(self, trading.create_purchase, self.conn, sid, self.bill_no.text(), qdate_to_iso(self.date.date()), self.lines,
+                            "", None, None, self.td.value(), self.cd.value(), self.freight.value())
+            if ok and self.from_po:
+                orders.close_order(self.conn, self.from_po, trading.get_purchase(self.conn, bid)["entry_no"])
+                self.stop_editing()
         if ok:
             if self.main:
                 self.main.toast(f"Purchase {'updated' if self.editing else 'saved'}  ·  ₹ {money(t['total'])}")
             if self.editing:
                 self.stop_editing()
-            self.lines = []; self.bill_no.clear(); self.bill_total.setValue(0); self.render(); self.search.setFocus()
+            self.lines = []; self.bill_no.clear(); self.bill_total.setValue(0); self._reset_adj(); self.render(); self.search.setFocus()
 
 
 class ReturnsPage(Page):

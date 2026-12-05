@@ -307,3 +307,27 @@ def _apply_one(conn, kind, st, rec, stock_date, masters, trading, accounts):
     else:
         accounts.add_opening_bill(conn, rec["party_id"], rec["bill_no"], rec["date"], rec["amount"])
     return True
+
+
+TEMPLATES = {
+    "stock": (["Item name", "Batch", "Expiry (MM/YY)", "Quantity", "MRP", "PTR / Sale rate", "Purchase rate", "GST %"],
+              [["DOLO 650 TAB", "A1234", "03/28", 100, 33.5, 27.0, 22.5, 12], ["PARADOL 500 TAB", "B5678", "11/27", 250, 14.0, 11.0, 9.0, 12]]),
+    "items": (["Item name", "Pack", "HSN", "GST %", "MRP", "PTR / Sale rate", "Purchase rate", "Scheme", "Company", "Schedule", "Minimum stock", "Rack"],
+              [["DOLO 650 TAB", "15 TAB", "30049099", 12, 33.5, 27.0, 22.5, "6+1", "MICRO LABS", "", 50, "A1"]]),
+}
+
+
+def write_template(kind, path):
+    """Write an empty Excel sheet with the right column headings (and example rows) for `kind`."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    heads, examples = TEMPLATES[kind]
+    wb = Workbook(); ws = wb.active; ws.title = "Import"
+    ws.append(heads)
+    for r in examples:
+        ws.append(r)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for i, h in enumerate(heads, 1):
+        ws.column_dimensions[ws.cell(1, i).column_letter].width = max(14, len(h) + 4)
+    wb.save(path)

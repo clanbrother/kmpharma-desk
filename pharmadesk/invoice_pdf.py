@@ -56,8 +56,14 @@ def invoice_pdf(conn, inv_id, out_path=None) -> Path:
     gt = Table(g, colWidths=[16 * mm, 24 * mm, 20 * mm, 20 * mm, 20 * mm])
     gt.setStyle(TableStyle([("FONTSIZE", (0, 0), (-1, -1), 7.5), ("GRID", (0, 0), (-1, -1), .3, colors.grey), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
                             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f0f3f2"))]))
-    tot = [["Taxable", indian(inv["taxable"])], ["CGST", indian(inv["cgst"])], ["SGST", indian(inv["sgst"])], ["IGST", indian(inv["igst"])],
-           ["Round off", f"{inv['round_off']:+.2f}"], ["NET TOTAL", indian(inv["total"])]]
+    tot = [["Taxable", indian(inv["taxable"])], ["CGST", indian(inv["cgst"])], ["SGST", indian(inv["sgst"])], ["IGST", indian(inv["igst"])]]
+    if inv.get("td_pct"):
+        tot.insert(0, [f"Trade discount {inv['td_pct']:g}% (applied)", ""])
+    if inv.get("cd_amt"):
+        tot.append([f"Cash discount {inv.get('cd_pct') or 0:g}%", "-" + indian(inv["cd_amt"])])
+    if inv.get("freight"):
+        tot.append(["Freight", indian(inv["freight"])])
+    tot += [["Round off", f"{inv['round_off']:+.2f}"], ["NET TOTAL", indian(inv["total"])]]
     tt = Table(tot, colWidths=[28 * mm, 30 * mm])
     tt.setStyle(TableStyle([("FONTSIZE", (0, 0), (-1, -1), 8), ("ALIGN", (1, 0), (1, -1), "RIGHT"), ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
                             ("LINEABOVE", (0, -1), (-1, -1), .6, INK)]))

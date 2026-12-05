@@ -182,3 +182,42 @@ def test_edit_documents(conn):
     conn.execute("UPDATE sales_invoices SET historical=1 WHERE id=?", (inv2,))
     with pytest.raises(BusinessError):
         trading.edit_sale(conn, inv2, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=1, rate=25)])
+
+
+def test_discounts_freight(conn):
+    from pharmadesk import backup
+    cust, sup, item = mk(conn)
+    trading.create_purchase(conn, sup, "D1", "2026-12-01", [dict(item_id=item, batch_no="d1", expiry="03/28", qty=100, rate=20, mrp=40, sale_rate=25)], td_pct=2, cd_pct=1, freight=50)
+    b = trading.available_batches(conn, item, "2026-12-05")[0]
+    inv = trading.create_sale(conn, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=10, rate=100, disc_pct=10)], td_pct=5, cd_pct=2, freight=30)
+    i = trading.get_invoice(conn, inv)
+    assert i["taxable"] == 855.0 and i["cd_amt"] == 19.15 and i["total"] == 968.0 and i["td_pct"] == 5
+    assert accounts.party_balance(conn, cust) == 968.0
+    pv = trading.preview_totals([dict(qty=10, rate=100, disc_pct=10, gst_rate=12)], False, 5, 2, 30)
+    assert float(pv["total"]) == 968.0
+    inv2 = trading.edit_sale(conn, inv, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=10, rate=100, disc_pct=10)], td_pct=0, cd_pct=0, freight=0)
+    assert trading.get_invoice(conn, inv2)["total"] == 1008.0
+    assert not backup.integrity_report(conn)
+
+
+def test_orders_and_challan(conn):
+    from pharmadesk import orders, backup
+    cust, sup, item = mk(conn)
+    trading.create_purchase(conn, sup, "O1", "2026-12-01", [dict(item_id=item, batch_no="o1", expiry="03/28", qty=100, rate=20, mrp=40, sale_rate=25)])
+    b = trading.available_batches(conn, item, "2026-12-05")[0]
+    so = orders.create_order(conn, "SO", cust, "2026-12-05", [dict(item_id=item, qty=10, rate=25)])
+    po = orders.create_order(conn, "PO", sup, "2026-12-05", [dict(item_id=item, qty=50, rate=20)])
+    assert trading.available_batches(conn, item)[0]["qty"] == 100 and accounts.party_balance(conn, cust) == 0
+    assert orders.get_order(conn, so)["doc_no"].startswith("SO/") and orders.get_order(conn, po)["doc_no"].startswith("PO/")
+    with pytest.raises(BusinessError):
+        orders.create_order(conn, "DC", cust, "2026-12-05", [dict(item_id=item, qty=5, rate=25)])
+    dc = orders.create_order(conn, "DC", cust, "2026-12-05", [dict(item_id=item, qty=30, rate=25, batch_id=b["id"])])
+    assert trading.available_batches(conn, item)[0]["qty"] == 70 and accounts.party_balance(conn, cust) == 0
+    inv = orders.challan_to_sale(conn, dc, cust, "2026-12-06", [dict(item_id=item, batch_id=b["id"], qty=30, rate=25)])
+    assert trading.available_batches(conn, item)[0]["qty"] == 70 and accounts.party_balance(conn, cust) > 0
+    assert orders.get_order(conn, dc)["status"] == "CLOSED"
+    dc2 = orders.create_order(conn, "DC", cust, "2026-12-06", [dict(item_id=item, qty=10, rate=25, batch_id=b["id"])])
+    orders.cancel_order(conn, dc2)
+    assert trading.available_batches(conn, item)[0]["qty"] == 70
+    orders.cancel_order(conn, so)
+    assert not backup.integrity_report(conn)
