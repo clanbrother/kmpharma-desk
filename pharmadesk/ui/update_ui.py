@@ -36,8 +36,12 @@ def run_update(window, found: dict):
 
 
 def check_now(window):
-    found = updater.check_latest()
+    found, err = updater.check_latest_detail()
     if found:
         run_update(window, found)
+    elif err:
+        if ask(window, f"Could not check for updates (you have v{APP_VERSION}).\n\nReason: {err[:300]}\n\nOpen the download page in your browser instead?",
+               "Update check", "Open page", "Close"):
+            webbrowser.open(f"https://github.com/{updater.REPO}/releases/latest")
     else:
-        info(window, f"You are on the latest version ({APP_VERSION}), or there is no internet right now.")
+        info(window, f"You are on the latest version (v{APP_VERSION}).")

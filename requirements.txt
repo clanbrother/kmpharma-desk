@@ -5,3 +5,4 @@ xlrd>=2.0.1
 dbfread>=2.0.7
 pyinstaller>=6.0
 pytest>=8.0
+certifi>=2023.0

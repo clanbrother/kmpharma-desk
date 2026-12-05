@@ -129,6 +129,9 @@ class MainWindow(QMainWindow):
         if found:
             self._found = found
             self.update_btn.setText(f"⬆  Update to v{found['version']}"); self.update_btn.setVisible(True)
+            if not getattr(self, "_update_asked", False):      # pop up once per start so it is never missed
+                self._update_asked = True
+                QTimer.singleShot(500, lambda: run_update(self, found))
 
     def go(self, i):
         self.nav.blockSignals(True); self.nav.setCurrentRow(i); self.nav.blockSignals(False)

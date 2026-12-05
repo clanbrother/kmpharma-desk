@@ -1,1 +1,1 @@
-Import your whole Shakthi backup (.bak): medicines, parties, stock, all bills, returns, receipts, ledger and the rest in a Shakthi archive. Click FY at top-left to see previous years. More customer / medicine fields.
+Update check made reliable on every Windows network (certificate fallbacks, curl fallback), shows the real reason if it fails, and pops up when a new version exists.
