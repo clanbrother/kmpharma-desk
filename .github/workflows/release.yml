@@ -1,7 +1,10 @@
 name: Build Windows release
+# Runs whenever the VERSION file changes on main (or manually from the Actions tab).
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -12,14 +15,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Stamp version from tag
+      - name: Read version
+        id: ver
         shell: pwsh
         run: |
-          $v = "${{ github.ref_name }}".TrimStart("v")
+          $v = (Get-Content VERSION -Raw).Trim()
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           (Get-Content pharmadesk/__init__.py) -replace 'APP_VERSION = ".*"', "APP_VERSION = `"$v`"" | Set-Content pharmadesk/__init__.py
       - name: Install
-        run: |
-          pip install -r requirements.txt
+        run: pip install -r requirements.txt
       - name: Tests
         run: python -m pytest -q tests
       - name: Build exe
@@ -31,4 +35,4 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" KMPharmaDesk-windows.zip --title "KM Pharma Desk ${{ github.ref_name }}" --notes-file RELEASE_NOTES.md
+        run: gh release create "v${{ steps.ver.outputs.version }}" KMPharmaDesk-windows.zip --target ${{ github.sha }} --title "KM Pharma Desk v${{ steps.ver.outputs.version }}" --notes-file RELEASE_NOTES.md

@@ -17,7 +17,7 @@ Double-click `build_windows.bat`. Result: `dist\KMPharmaDesk\KMPharmaDesk.exe`.
 3. After that, updates arrive by themselves: an **Update** button appears at the bottom-left when a new version is out.
 
 ## Publishing a new version (done by Claude)
-Push the code, then create the tag `vX.Y.Z`. GitHub builds the Windows program and publishes the release.
+Change the number in `VERSION` and push. GitHub builds the Windows program and publishes the release.
 Database changes go in `db.MIGRATIONS` so existing data upgrades safely (a backup is taken first).
 
 ## Where your data lives
