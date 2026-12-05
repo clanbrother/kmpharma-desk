@@ -13,6 +13,7 @@ import collections
 import hashlib
 import json
 from datetime import date
+from pathlib import Path
 
 from .bakreader import Catalog
 from .core import BusinessError, month_end_iso
@@ -61,12 +62,12 @@ def _expiry(v):
 class Importer:
     def __init__(self, conn, paths, progress=None):
         self.conn = conn
-        self.say = progress or (lambda m: None)
+        self.say = progress or (lambda m, pct=None: None)
         self.rep = collections.Counter()
         self.notes = []
         cats = []
         for p in paths:
-            self.say(f"Reading {p} …")
+            self.say(f"Opening {Path(p).name} …", 2)
             c = Catalog(p)
             if not c.has("MST_TBL_ITEM") or not c.has("TXN_GLR_MAST"):
                 raise BusinessError(f"{p} is not a Shakthi G-Sales database backup.")
@@ -85,13 +86,16 @@ class Importer:
         with transaction(self.conn):
             self.tax = {r["TAX_CODE"]: r for r in self.cur.rows("MST_TBL_TAX")}
             self.area = {r["AREA_CODE"]: r["AREA_NAME"] for r in self.cur.rows("MST_TBL_AREA")}
-            self.company()
-            self.manufacturers(); self.salesmen(); self.items(); self.parties()
-            self.stock()
-            self.history()
-            self.ledger_and_receipts()
-            self._tie_pending()
-            self.archive()
+            self.say("Company details …", 6); self.company()
+            self.say("Companies, salesmen …", 8); self.manufacturers(); self.salesmen()
+            self.say("Medicines …", 12); self.items()
+            self.say("Customers and suppliers …", 18); self.parties()
+            self.say("Batch-wise stock …", 24); self.stock()
+            self.say("Sales, purchases and returns (the longest step) …", 30); self.history()
+            self.say("Receipts, payments and party ledger …", 62); self.ledger_and_receipts()
+            self.say("Matching outstanding bills …", 80); self._tie_pending()
+            self.say("Saving everything else Shakthi stores (archive) …", 86); self.archive()
+            self.say("Finishing …", 98)
         return dict(self.rep), self.notes
 
     def gst(self, code):
@@ -291,6 +295,8 @@ class Importer:
                  sum(L(l, "TAXABLE_VALUE") for l in ls) or tx, cg, sg, ig, _f(h.get("BILL_ROUNDED")), _f(h.get("INV_AMT")), _s(h.get("INV_REMARK")),
                  f"{fy}|{no}", _extra(h, u))).lastrowid
             self.sale_id[(fy, no)] = iv; self.rep["sales invoices"] += 1
+            if self.rep["sales invoices"] % 2000 == 0:
+                self.say(f"Sales bills imported: {self.rep['sales invoices']:,} …", min(30 + self.rep["sales invoices"] // 1000, 55))
             for l in ls:
                 iid, bid = self.batch(l["ITM_CODE"], l["BAT_NO"], l.get("EXP_DATE"), _f(l.get("MRP")), _f(l.get("PUR_RATE")), _f(l.get("PTR")))
                 if bid is None:

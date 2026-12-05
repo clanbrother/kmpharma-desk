@@ -1,9 +1,11 @@
 """Settings tabs: import a whole Shakthi backup, and browse everything else Shakthi stored."""
 import json
+import time
+import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QTextEdit,
+from PySide6.QtCore import QThread, QTimer, Qt, Signal
+from PySide6.QtWidgets import (QProgressBar, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QTextEdit,
                                QVBoxLayout, QWidget)
 
 from .. import backup, db, paths, shakthi_import
@@ -12,7 +14,7 @@ from .common import ask, fill, guard, info, label, make_table, warn
 
 
 class _Worker(QThread):
-    progress = Signal(str)
+    progress = Signal(str, int)
     done = Signal(object, object)
     failed = Signal(str)
 
@@ -23,13 +25,18 @@ class _Worker(QThread):
     def run(self):
         try:
             conn = db.connect()
-            rep, notes = shakthi_import.import_backups(conn, self.files, self.progress.emit)
+            rep, notes = shakthi_import.import_backups(conn, self.files, lambda m, pct=None: self.progress.emit(m, -1 if pct is None else pct))
             conn.close()
             self.done.emit(rep, notes)
         except BusinessError as e:
             self.failed.emit(str(e))
         except Exception as e:                       # never leave the window hanging
-            self.failed.emit(f"Unexpected problem: {e}")
+            tb = traceback.format_exc()
+            try:
+                (paths.data_dir() / "import_error.log").write_text(tb, encoding="utf-8")
+            except Exception:
+                pass
+            self.failed.emit(f"Unexpected problem: {type(e).__name__}: {e}\n\nDetails were saved to import_error.log in the app's data folder.")
 
 
 class ShakthiImportTab(QWidget):
@@ -51,7 +58,10 @@ class ShakthiImportTab(QWidget):
         v.addWidget(self.wipe)
         self.go = QPushButton("Import everything"); self.go.setObjectName("primary"); self.go.setEnabled(False)
         v.addWidget(self.go, 0, Qt.AlignLeft)
+        self.bar = QProgressBar(); self.bar.setRange(0, 100); self.bar.setTextVisible(True); self.bar.setFormat("%p%"); self.bar.hide(); v.addWidget(self.bar)
+        self.status = QLabel(""); self.status.setObjectName("muted"); v.addWidget(self.status)
         self.log = QTextEdit(); self.log.setReadOnly(True); v.addWidget(self.log, 1)
+        self.tick = QTimer(self); self.tick.setInterval(500); self.tick.timeout.connect(self._tick); self.t0 = 0; self.stage = ""
         add.clicked.connect(self.add); clr.clicked.connect(self.clear); self.go.clicked.connect(self.start)
 
     def add(self):
@@ -80,18 +90,32 @@ class ShakthiImportTab(QWidget):
             ok, _ = guard(self, shakthi_import.reset_business_data, self.conn)
             if not ok:
                 return
-        self.go.setEnabled(False); self.log.setPlainText("Starting …")
+        self.go.setEnabled(False); self.log.setPlainText("Starting … please keep this window open. This usually takes 1 to 3 minutes.")
+        self.bar.setValue(1); self.bar.show(); self.t0 = time.time(); self.stage = "Starting …"; self.tick.start()
         self.worker = _Worker(list(self.files))
-        self.worker.progress.connect(lambda m: self.log.append(m))
+        self.worker.progress.connect(self.on_progress)
         self.worker.done.connect(self.finished); self.worker.failed.connect(self.failed)
         self.worker.start()
 
+    def on_progress(self, msg, pct):
+        self.stage = msg
+        if pct >= 0:
+            self.bar.setValue(pct)
+            self.log.append(f"[{pct}%] {msg}")
+        self._tick()
+
+    def _tick(self):
+        e = int(time.time() - self.t0)
+        self.status.setText(f"Working … {e // 60}:{e % 60:02d}   |   {self.stage}   (it is still running - do not close)")
+
     def failed(self, msg):
+        self.tick.stop(); self.bar.hide(); self.status.setText("")
         self.go.setEnabled(True)
         self.log.append("\n✖ " + msg)
         warn(self, msg + "\n\nNothing was imported. Your earlier data is in the automatic backup.")
 
     def finished(self, rep, notes):
+        self.tick.stop(); self.bar.setValue(100); self.status.setText("Done.")
         self.go.setEnabled(True)
         lines = ["\n✔ Import finished.\n"] + [f"  {k}: {v:,}" for k, v in sorted(rep.items())]
         if notes:
