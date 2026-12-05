@@ -2,7 +2,7 @@
 import os
 import sys
 
-from PySide6.QtCore import QDate, QEvent, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QDate, QEvent, QObject, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCalendarWidget, QComboBox, QCompleter, QDateEdit, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
@@ -197,6 +197,59 @@ def fill(table, rows, numeric_cols=(), colors=None):
             if colors and r in colors:
                 it.setForeground(colors[r])
             table.setItem(r, c, it)
+
+
+def fill_editable(table, rows, numeric_cols=(), editable=()):
+    """Like fill(), but only the columns in `editable` can be edited in place (double-click or F2)."""
+    cur = table.currentRow()
+    table.blockSignals(True)
+    try:
+        fill(table, rows, numeric_cols)
+        for r in range(table.rowCount()):
+            for c in range(table.columnCount()):
+                it = table.item(r, c)
+                if it is None:
+                    continue
+                if c in editable:
+                    it.setToolTip("Double-click to change")
+                else:
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+    finally:
+        table.blockSignals(False)
+    if 0 <= cur < table.rowCount():
+        table.setCurrentCell(cur, 0)
+
+
+class _GridKeys(QObject):
+    """Keys on a bill's line list: Backspace/Delete removes the line, '/' jumps to the medicine box, Enter edits the quantity."""
+
+    def __init__(self, table, remove, jump, edit):
+        super().__init__(table)
+        self.table, self.remove, self.jump, self.edit = table, remove, jump, edit
+
+    def eventFilter(self, obj, e):
+        if obj is self.table and e.type() == QEvent.KeyPress and self.table.state() != QAbstractItemView.EditingState:
+            k = e.key()
+            if k in (Qt.Key_Backspace, Qt.Key_Delete):
+                self.remove(); return True
+            if k == Qt.Key_Slash:
+                self.jump(); return True
+            if k in (Qt.Key_Return, Qt.Key_Enter) and self.edit:
+                self.edit(); return True
+        return False
+
+
+def wire_grid(table, editable_cols, on_edit, remove, jump, edit_col=None):
+    """Make a bill's line list editable in place. on_edit(row, col, text) is called when a cell is changed."""
+    table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+    table.itemChanged.connect(lambda it: on_edit(it.row(), it.column(), it.text()) if it.column() in editable_cols else None)
+
+    def edit():
+        r = table.currentRow()
+        if r >= 0 and edit_col is not None:
+            table.setCurrentCell(r, edit_col); table.editItem(table.item(r, edit_col))
+    table._grid_keys = _GridKeys(table, remove, jump, edit if edit_col is not None else None)
+    table.installEventFilter(table._grid_keys)
 
 
 def qdate_to_iso(qd: QDate) -> str:

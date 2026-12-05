@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 from .. import masters, orders, trading
 from ..core import BusinessError, fmt_expiry, is_interstate, parse_expiry
 from .common import (
-    AMBER, GREEN, RED, BatchPicker, ItemSearch, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label, make_table, money,
+    AMBER, GREEN, RED, BatchPicker, ItemSearch, fill_editable, wire_grid, Page, PartyCombo, ask, card, date_edit, fill, guard, info, label, make_table, money,
     qdate_to_iso, warn,
 )
 
@@ -36,7 +36,7 @@ class PurchasePage(Page):
         self.editing = None
         self.from_po = None
         root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24); root.setSpacing(14)
-        root.addLayout(self.title_bar("Purchase entry", "Enter the supplier's bill. Stock is added batch-wise."))
+        root.addLayout(self.title_bar("Purchase entry", "Enter the supplier's bill. Stock is added batch-wise.  In the list: double-click any value to change it · Backspace removes a line · / goes to the medicine box."))
         self.banner = _banner(); root.addWidget(self.banner)
         self.banner.linkActivated.connect(lambda _: self.stop_editing())
         top = QHBoxLayout()
@@ -89,12 +89,11 @@ class PurchasePage(Page):
         self.add_btn.clicked.connect(self.add_line)
         self.del_btn.clicked.connect(self.remove)
         self.edit_btn.clicked.connect(self.edit_line)
-        self.table.cellDoubleClicked.connect(lambda *_: self.edit_line())
+        wire_grid(self.table, {2, 3, 4, 5, 6, 7, 8, 9, 10}, self.cell_edited, self.remove, self.jump_to_search, edit_col=4)
         self.save_btn.clicked.connect(self.save)
         self.rate.valueChanged.connect(self.show_margin); self.ptr.valueChanged.connect(self.show_margin)
         for k in ("F10", "Ctrl+S"):
             QShortcut(QKeySequence(k), self, activated=self.save)
-        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove, context=Qt.WidgetWithChildrenShortcut)
         for a, b in ((self.batch, self.exp), (self.exp, self.qty)):
             a.returnPressed.connect(lambda b=b: b.setFocus())
         for a, b in ((self.qty, self.free), (self.free, self.rate), (self.rate, self.mrp), (self.mrp, self.ptr), (self.ptr, self.disc)):
@@ -186,8 +185,47 @@ class PurchasePage(Page):
         r = self.table.currentRow()
         if 0 <= r < len(self.lines):
             del self.lines[r]; self.render()
+            if self.lines:
+                self.table.setCurrentCell(min(r, len(self.lines) - 1), 0)
+            self.search.setFocus()
         else:
             info(self, "Click the line you want to remove first.")
+
+    def jump_to_search(self):
+        self.search.setFocus(); self.search.selectAll()
+
+    def cell_edited(self, row, col, text):
+        """A value was changed directly in the list."""
+        if not (0 <= row < len(self.lines)):
+            return
+        l = self.lines[row]
+        t = text.strip().replace(",", "")
+        try:
+            if col == 2:
+                if not t:
+                    raise ValueError("Batch cannot be empty.")
+                l["batch_no"] = t.upper()
+            elif col == 3:
+                l["expiry"] = parse_expiry(t)
+            elif col in (4, 5):
+                v = int(float(t or 0))
+                if v < 0 or (col == 4 and v <= 0):
+                    raise ValueError("Quantity must be a whole number above zero." if col == 4 else "Free must be zero or more.")
+                l["qty" if col == 4 else "free_qty"] = v
+            elif col in (6, 7, 8, 9):
+                v = float(t or 0)
+                if v < 0 or (col == 6 and v <= 0) or (col == 9 and v > 100):
+                    raise ValueError("Purchase rate must be above zero." if col == 6 else "Discount must be between 0 and 100." if col == 9 else "Enter a number.")
+                l[{6: "rate", 7: "mrp", 8: "sale_rate", 9: "disc_pct"}[col]] = v
+            elif col == 10:
+                v = float(t)
+                if v not in (0, 5, 12, 18, 28):
+                    raise ValueError("GST must be 0, 5, 12, 18 or 28.")
+                l["gst_rate"] = v
+        except (ValueError, BusinessError) as e:
+            msg = str(e)
+            warn(self, msg if not msg.startswith("could not") and not msg.startswith("invalid literal") else "Enter a number.")
+        QTimer.singleShot(0, lambda: (self.render(), self.table.setCurrentCell(row, col)))
 
     def edit_line(self):
         r = self.table.currentRow()
@@ -248,7 +286,7 @@ class PurchasePage(Page):
             amt = trading.preview_totals([l], self.interstate(), self.td.value())["total"]
             rows.append([i, l["name"], l["batch_no"], fmt_expiry(l["expiry"]), l["qty"], l["free_qty"] or "", f"{l['rate']:.2f}", f"{l['mrp']:.2f}",
                          f"{l['sale_rate']:.2f}", f"{l['disc_pct']:g}" if l["disc_pct"] else "", f"{l['gst_rate']:g}", money(amt)])
-        fill(self.table, rows, numeric_cols=(0, 4, 5, 6, 7, 8, 9, 10, 11))
+        fill_editable(self.table, rows, numeric_cols=(0, 4, 5, 6, 7, 8, 9, 10, 11), editable={2, 3, 4, 5, 6, 7, 8, 9, 10})
         if self.lines:
             t = trading.preview_totals(self.lines, self.interstate(), self.td.value(), self.cd.value(), self.freight.value())
             diff = ""
@@ -323,8 +361,7 @@ class ReturnsPage(Page):
         self.batch.activated.connect(self.batch_changed)
         self.del_btn.clicked.connect(self.remove); self.save_btn.clicked.connect(self.save)
         self.edit_btn.clicked.connect(self.edit_line)
-        self.table.cellDoubleClicked.connect(lambda *_: self.edit_line())
-        QShortcut(QKeySequence("Delete"), self.table, activated=self.remove, context=Qt.WidgetWithChildrenShortcut)
+        wire_grid(self.table, {3, 4, 5, 6}, self.cell_edited, self.remove, self.jump_to_search, edit_col=3)
 
     def refresh(self):
         self.party.reload()
@@ -375,8 +412,28 @@ class ReturnsPage(Page):
         r = self.table.currentRow()
         if 0 <= r < len(self.lines):
             del self.lines[r]; self.render()
+            if self.lines:
+                self.table.setCurrentCell(min(r, len(self.lines) - 1), 0)
+            self.search.setFocus()
         else:
             info(self, "Click the line you want to remove first.")
+
+    def jump_to_search(self):
+        self.search.setFocus(); self.search.selectAll()
+
+    def cell_edited(self, row, col, text):
+        if not (0 <= row < len(self.lines)):
+            return
+        l = self.lines[row]
+        t = text.strip().replace(",", "")
+        try:
+            v = float(t or 0)
+            if v < 0 or (col == 3 and int(v) <= 0) or (col == 6 and v > 100):
+                raise ValueError
+            l[{3: "qty", 4: "mrp", 5: "rate", 6: "disc_pct"}[col]] = int(v) if col == 3 else v
+        except ValueError:
+            warn(self, "Quantity must be a whole number above zero." if col == 3 else "Discount must be between 0 and 100." if col == 6 else "Enter a number.")
+        QTimer.singleShot(0, lambda: (self.render(), self.table.setCurrentCell(row, col)))
 
     def edit_line(self):
         r = self.table.currentRow()
@@ -420,7 +477,7 @@ class ReturnsPage(Page):
     def render(self):
         rows = [[i, l["name"], l["batch_no"], l["qty"], f"{(l.get('mrp') or 0):.2f}", f"{l['rate']:.2f}", f"{l['disc_pct']:g}" if l["disc_pct"] else "", f"{l['gst_rate']:g}",
                  money(trading.preview_totals([l], self._inter())["total"])] for i, l in enumerate(self.lines, 1)]
-        fill(self.table, rows, numeric_cols=(0, 3, 4, 5, 6, 7, 8))
+        fill_editable(self.table, rows, numeric_cols=(0, 3, 4, 5, 6, 7, 8), editable={3, 4, 5, 6})
         self.totals.setText(f"<span style='font-size:20px'><b>₹ {money(trading.preview_totals(self.lines, self._inter())['total'])}</b></span>" if self.lines else "")
 
     def save(self):
