@@ -101,14 +101,14 @@ def close_order(conn, order_id, billed_as):
     conn.execute("UPDATE orders SET status='CLOSED', converted_to=? WHERE id=? AND status='OPEN'", (billed_as, order_id))
 
 
-def challan_to_sale(conn, order_id, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", td_pct=0, cd_pct=0, freight=0):
+def challan_to_sale(conn, order_id, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", td_pct=0, cd_pct=0, freight=0, tcs_pct=0):
     """Bill a delivery challan: its stock goes back, the invoice takes it again, the challan closes."""
     with transaction(conn):
         o = conn.execute("SELECT * FROM orders WHERE id=? AND kind='DC'", (order_id,)).fetchone()
         if not o or o["status"] != "OPEN":
             raise BusinessError("This challan is not open.")
         _release_dc(conn, o)
-        inv_id = trading.create_sale(conn, customer_id, date, lines, salesman_id, pay_mode, narration, None, td_pct, cd_pct, freight)
+        inv_id = trading.create_sale(conn, customer_id, date, lines, salesman_id, pay_mode, narration, None, td_pct, cd_pct, freight, tcs_pct)
         inv_no = conn.execute("SELECT inv_no FROM sales_invoices WHERE id=?", (inv_id,)).fetchone()[0]
         close_order(conn, order_id, inv_no)
     return inv_id

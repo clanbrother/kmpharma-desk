@@ -1,8 +1,9 @@
 """Masters (F8): medicines, customers, suppliers, salesmen, companies."""
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
-from .. import masters
-from .common import Page, ask, fill, guard, make_table, warn
+from .. import finance, masters
+from ..core import fmt_date, today_iso
+from .common import Page, ask, card, fill, guard, info, label, make_table, warn
 from .forms import FormDialog
 
 GST = [(f"{g} %", float(g)) for g in (0, 5, 12, 18, 28)]
@@ -76,9 +77,28 @@ class MastersPage(Page):
                           [260, 120, 100, 110, 180, 150, 100, 90, 10, 10, 70], parties("S"), lambda r: self.edit_party(r, "S"))
         self.t_sm = _Tab(self, ["Salesman", "Phone", ""], [260, 140, 70], sales, self.edit_salesman)
         self.t_mf = _Tab(self, ["Company / manufacturer", ""], [320, 70], mfrs, self.edit_mfr)
-        for t, n in ((self.t_items, "Medicines"), (self.t_cust, "Customers"), (self.t_sup, "Suppliers"), (self.t_sm, "Salesmen"), (self.t_mf, "Companies")):
+        def banks(s):
+            r = [x for x in finance.list_banks(c, False) if s.lower() in x["name"].lower()]
+            return r, [[x["name"], x["branch"] or "", x["account_no"] or "", x["ifsc"] or "", x["opening"], "" if x["active"] else "inactive"] for x in r]
+
+        def schemes(s):
+            r = masters.list_schemes(c, s)
+            return r, [[x["item"], f"{x['buy']} + {x['free']}", fmt_date(x["from_date"]) if x["from_date"] else "always", fmt_date(x["to_date"]) if x["to_date"] else "no end",
+                        x["note"] or "", "" if x["active"] else "off"] for x in r]
+
+        def areas(s):
+            r = [x for x in masters.list_areas(c) if s.lower() in (x["area"] or "(none)").lower()]
+            return r, [[x["area"] or "(no area)", x["customers"]] for x in r]
+
+        self.t_bank = _Tab(self, ["Bank", "Branch", "Account no", "IFSC", "Opening balance", ""], [220, 160, 170, 130, 130, 70], banks, self.edit_bank)
+        self.t_sch = _Tab(self, ["Medicine", "Scheme (buy + free)", "From", "To", "Note", ""], [300, 140, 110, 110, 220, 60], schemes, self.edit_scheme)
+        self.t_area = _Tab(self, ["Area", "Customers"], [320, 110], areas, self.edit_area)
+        self.t_area.add.setVisible(False); self.t_area.edit.setText("Rename / merge selected")
+        self.t_bulk = _Bulk(c, self)
+        for t, n in ((self.t_items, "Medicines"), (self.t_cust, "Customers"), (self.t_sup, "Suppliers"), (self.t_sm, "Salesmen"), (self.t_mf, "Companies"),
+                     (self.t_sch, "Schemes"), (self.t_area, "Areas"), (self.t_bank, "Banks"), (self.t_bulk, "Bulk edit")):
             self.tabs.addTab(t, n)
-        self.tabs.currentChanged.connect(lambda _: self.tabs.currentWidget().load())
+        self.tabs.currentChanged.connect(lambda _: self.tabs.currentWidget().load() if hasattr(self.tabs.currentWidget(), 'load') else None)
 
     def refresh(self):
         self.tabs.currentWidget().load()
@@ -114,13 +134,33 @@ class MastersPage(Page):
                   ("phone", "Phone", "text", None), ("email", "Email (to send invoices)", "text", None), ("dl_no", "Drug licence no", "text", None),
                   ("credit_limit", "Credit limit (₹, 0 = none)", "num", None), ("credit_days", "Credit days", "int", None), ("stop_days", "Stop billing if a bill is overdue by (days, 0 = never)", "int", None),
                   ("pincode", "Pincode", "text", None), ("mobile", "Mobile", "text", None), ("contact_person", "Contact person", "text", None),
-                  ("pan", "PAN", "text", None), ("fssai", "FSSAI no", "text", None), ("category", "Category", "text", None), ("cd_percent", "Usual cash discount % on bills", "num", None)]
+                  ("pan", "PAN", "text", None), ("bank_name", "Bank name (for NEFT / RTGS)", "text", None), ("bank_acc", "Bank account no", "text", None), ("bank_ifsc", "Bank IFSC", "text", None), ("fssai", "FSSAI no", "text", None), ("category", "Category", "text", None), ("cd_percent", "Usual cash discount % on bills", "num", None)]
         if t == "C":
             fields += [("salesman_id", "Salesman", "combo", sm), ("give_free", "Give free scheme to this customer", "check", None)]
         fields.append(("active", "Active", "check", None))
         v = dict(rec) if rec else {"state_code": "33", "give_free": 1}
         dlg = FormDialog(self, "Party" if rec else "New party", fields, v,
                          lambda d: masters.save_party(self.conn, {**d, "type": t, "id": rec["id"] if rec else None}))
+        return dlg.exec()
+
+    def edit_bank(self, rec):
+        dlg = FormDialog(self, "Bank", [("name", "Bank name", "text", None), ("branch", "Branch", "text", None), ("account_no", "Account no", "text", None),
+                                        ("ifsc", "IFSC", "text", None), ("opening", "Balance at the start of the year ₹", "num", None), ("active", "Active", "check", None)],
+                         dict(rec) if rec else {}, lambda d: finance.save_bank(self.conn, {**d, "id": rec["id"] if rec else None}))
+        return dlg.exec()
+
+    def edit_scheme(self, rec):
+        items = [(x["name"], x["id"]) for x in masters.list_items(self.conn, "", active_only=True)]
+        v = dict(rec) if rec else {}
+        dlg = FormDialog(self, "Scheme", [("item_id", "Medicine", "combo", items), ("buy", "Buy (quantity)", "int", None), ("free", "Get free (quantity)", "int", None),
+                                          ("from_date", "From date (YYYY-MM-DD, blank = always)", "text", None), ("to_date", "To date (YYYY-MM-DD, blank = no end)", "text", None),
+                                          ("note", "Note", "text", None), ("active", "On", "check", None)], v,
+                         lambda d: masters.save_scheme(self.conn, {**d, "id": rec["id"] if rec else None}))
+        return dlg.exec()
+
+    def edit_area(self, rec):
+        dlg = FormDialog(self, "Rename / merge area", [("new", "New name (type an existing area to merge into it)", "text", None)], {"new": rec["area"]},
+                         lambda d: masters.rename_area(self.conn, rec["area"], d["new"]))
         return dlg.exec()
 
     def edit_salesman(self, rec):
@@ -132,3 +172,74 @@ class MastersPage(Page):
         dlg = FormDialog(self, "Company", [("name", "Name", "text", None), ("active", "Active", "check", None)], dict(rec) if rec else {},
                          lambda d: masters.save_manufacturer(self.conn, {**d, "id": rec["id"] if rec else None}))
         return dlg.exec()
+
+
+class _Bulk(QWidget):
+    """Change one field on many medicines or customers at once."""
+
+    def __init__(self, conn, page):
+        super().__init__()
+        self.conn, self.page = conn, page
+        v = QVBoxLayout(self)
+        n = label("Pick who to change, then the field and the new value. A preview shows how many will change; nothing is saved until you confirm.", "muted")
+        n.setWordWrap(True); v.addWidget(n)
+        self.target = QComboBox(); self.target.addItem("Medicines", "items"); self.target.addItem("Customers", "parties")
+        self.filter = QComboBox(); self.filter.setMinimumWidth(240)
+        self.text = QLineEdit(); self.text.setPlaceholderText("…whose name contains (blank = all of the above)")
+        self.field = QComboBox(); self.field.setMinimumWidth(200)
+        self.mode = QComboBox(); self.mode.addItem("Set to", "set"); self.mode.addItem("Increase by %", "pct_up"); self.mode.addItem("Decrease by %", "pct_down")
+        self.value = QLineEdit(); self.value.setPlaceholderText("value")
+        self.go = QPushButton("Apply to all matching…"); self.go.setObjectName("primary")
+        bar = QHBoxLayout()
+        for t, w in (("Change", self.target), ("Of", self.filter), ("Search", self.text), ("Field", self.field), ("How", self.mode), ("Value", self.value)):
+            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); bar.addLayout(col)
+        v.addWidget(card(bar)); h = QHBoxLayout(); h.addStretch(1); h.addWidget(self.go); v.addLayout(h)
+        self.info = QLabel(""); v.addWidget(self.info); v.addStretch(1)
+        self.target.currentIndexChanged.connect(self.retarget); self.go.clicked.connect(self.apply)
+        self.retarget()
+
+    def retarget(self):
+        t = self.target.currentData()
+        self.field.clear()
+        for k, lab in (masters.ITEM_FIELDS if t == "items" else masters.PARTY_FIELDS).items():
+            self.field.addItem(lab, k)
+        self.filter.clear(); self.filter.addItem("All", None)
+        if t == "items":
+            for m in masters.list_manufacturers(self.conn):
+                self.filter.addItem(f"Company: {m['name']}", ("mfr", m["id"]))
+        else:
+            for a in masters.list_areas(self.conn):
+                if a["area"]:
+                    self.filter.addItem(f"Area: {a['area']}", ("area", a["area"]))
+            for sm in masters.list_salesmen(self.conn):
+                self.filter.addItem(f"Salesman: {sm['name']}", ("sm", sm["id"]))
+
+    def ids(self):
+        t, f, txt = self.target.currentData(), self.filter.currentData(), self.text.text().strip()
+        if t == "items":
+            q, a = "SELECT id FROM items WHERE name LIKE ?", [f"%{txt}%"]
+            if f:
+                q += " AND mfr_id=?"; a.append(f[1])
+        else:
+            q, a = "SELECT id FROM parties WHERE type='C' AND name LIKE ?", [f"%{txt}%"]
+            if f and f[0] == "area":
+                q += " AND area=?"; a.append(f[1])
+            elif f:
+                q += " AND salesman_id=?"; a.append(f[1])
+        return [r[0] for r in self.conn.execute(q, a)]
+
+    def apply(self):
+        ids = self.ids()
+        if not ids:
+            warn(self, "Nothing matches."); return
+        what = f"{self.field.currentText()} {self.mode.currentText().lower()} {self.value.text()!r}"
+        if not ask(self, f"Change {what}\non {len(ids)} {self.target.currentText().lower()}?\n\nA backup is made first. This cannot be undone from here.", "Bulk edit", "Change them", "Cancel"):
+            return
+        try:
+            from .. import backup
+            backup.make_backup(self.conn, tag="before_bulk_edit")
+        except Exception:
+            pass
+        ok, n = guard(self, masters.bulk_update, self.conn, self.target.currentData(), ids, self.field.currentData(), self.mode.currentData(), self.value.text())
+        if ok:
+            self.info.setText(f"Changed {n} records.")

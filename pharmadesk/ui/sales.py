@@ -72,12 +72,12 @@ class SalesPage(Page):
         self.del_btn.setToolTip("Delete key")
         self.clear_btn = QPushButton("Clear bill")
         self.give_free.setText("Free scheme")
-        self.td = QDoubleSpinBox(); self.cd = QDoubleSpinBox(); self.freight = QDoubleSpinBox()
-        for w, mx in ((self.td, 100), (self.cd, 100), (self.freight, 999999)):
+        self.td = QDoubleSpinBox(); self.cd = QDoubleSpinBox(); self.freight = QDoubleSpinBox(); self.tcs = QDoubleSpinBox()
+        for w, mx in ((self.td, 100), (self.cd, 100), (self.freight, 999999), (self.tcs, 10)):
             w.setRange(0, mx); w.setDecimals(2); w.setButtonSymbols(QDoubleSpinBox.NoButtons); w.setMaximumWidth(86)
             w.valueChanged.connect(lambda _: self.render())
         bot.addWidget(self.edit_btn); bot.addWidget(self.del_btn); bot.addWidget(self.clear_btn); bot.addSpacing(12); bot.addWidget(self.give_free); bot.addStretch(1)
-        for t, w in (("Trade disc %", self.td), ("Cash disc %", self.cd), ("Freight ₹", self.freight)):
+        for t, w in (("Trade disc %", self.td), ("Cash disc %", self.cd), ("Freight ₹", self.freight), ("TCS %", self.tcs)):
             col = QVBoxLayout(); col.setSpacing(0); col.addWidget(label(t, "muted")); col.addWidget(w); bot.addLayout(col)
         self.totals = QLabel(""); self.totals.setTextFormat(Qt.RichText)
         bot2.addStretch(1); bot2.addWidget(self.totals)
@@ -221,7 +221,8 @@ class SalesPage(Page):
             return
         f = 0
         if self.give_free.isChecked():
-            f = trading.scheme_free(self.cur_item["scheme_buy"], self.cur_item["scheme_free"], self.qty.value())
+            sb, sf = trading.best_scheme(self.conn, self.cur_item["id"], qdate_to_iso(self.date.date()))
+            f = trading.scheme_free(sb, sf, self.qty.value())
         self.free.blockSignals(True); self.free.setValue(f); self.free.blockSignals(False)
 
     def reserved(self, batch_id):
@@ -311,9 +312,11 @@ class SalesPage(Page):
         i = self.salesman.findData(inv["salesman_id"]); self.salesman.setCurrentIndex(max(i, 0))
         self.paymode.setCurrentText({"CREDIT": "Credit", "CASH": "Cash", "UPI": "UPI", "CARD": "Card"}.get(inv["pay_mode"], "Credit"))
         self.lines = []
-        self.td.blockSignals(True); self.cd.blockSignals(True); self.freight.blockSignals(True)
-        self.td.setValue(inv.get("td_pct") or 0); self.cd.setValue(inv.get("cd_pct") or 0); self.freight.setValue(inv.get("freight") or 0)
-        self.td.blockSignals(False); self.cd.blockSignals(False); self.freight.blockSignals(False)
+        for w in (self.td, self.cd, self.freight, self.tcs):
+            w.blockSignals(True)
+        self.td.setValue(inv.get("td_pct") or 0); self.cd.setValue(inv.get("cd_pct") or 0); self.freight.setValue(inv.get("freight") or 0); self.tcs.setValue(inv.get("tcs_pct") or 0)
+        for w in (self.td, self.cd, self.freight, self.tcs):
+            w.blockSignals(False)
         for l in inv["lines"]:
             c = calc_line(l["qty"], l["rate"], l["disc_pct"], l["gst_rate"], bool(inv["interstate"]))
             self.lines.append(dict(item_id=l["item_id"], name=l["item"], batch_id=l["batch_id"], batch_no=l["batch_no"], expiry=l["expiry"],
@@ -326,7 +329,7 @@ class SalesPage(Page):
         self.render()
 
     def reset_adj(self):
-        for w in (self.td, self.cd, self.freight):
+        for w in (self.td, self.cd, self.freight, self.tcs):
             w.blockSignals(True); w.setValue(0); w.blockSignals(False)
 
     def load_order(self, order_id):
@@ -384,13 +387,13 @@ class SalesPage(Page):
 
     def bill_t(self):
         return trading.preview_totals([dict(qty=l["qty"], rate=l["rate"], disc_pct=l["disc"], gst_rate=l["gst"]) for l in self.lines],
-                                      self.interstate(), self.td.value(), self.cd.value(), self.freight.value())
+                                      self.interstate(), self.td.value(), self.cd.value(), self.freight.value(), self.tcs.value())
 
     def update_totals(self):
         if not self.lines:
             self.totals.setText(""); return
         t = self.bill_t()
-        extra = (f" &nbsp; Cash disc −{money(t['cd_amt'])}" if t["cd_amt"] else "") + (f" &nbsp; Freight +{money(t['freight'])}" if t["freight"] else "")
+        extra = (f" &nbsp; Cash disc −{money(t['cd_amt'])}" if t["cd_amt"] else "") + (f" &nbsp; Freight +{money(t['freight'])}" if t["freight"] else "") + (f" &nbsp; TCS +{money(t['tcs_amt'])}" if t["tcs_amt"] else "")
         self.totals.setText(f"Items {len(self.lines)} &nbsp; Taxable {money(t['taxable'])} &nbsp; GST {money(t['cgst'] + t['sgst'] + t['igst'])}{extra} &nbsp; "
                             f"<span style='font-size:20px'><b>₹ {money(t['total'])}</b></span>")
 
@@ -448,18 +451,18 @@ class SalesPage(Page):
             o = orders.get_order(self.conn, self.from_order)
             if o["kind"] == "DC":
                 ok, inv_id = guard(self, orders.challan_to_sale, self.conn, self.from_order, self.cust["id"], qdate_to_iso(self.date.date()), lines,
-                                   self.salesman.currentData(), mode, "", self.td.value(), self.cd.value(), self.freight.value())
+                                   self.salesman.currentData(), mode, "", self.td.value(), self.cd.value(), self.freight.value(), self.tcs.value())
             else:
                 ok, inv_id = guard(self, trading.create_sale, self.conn, self.cust["id"], qdate_to_iso(self.date.date()), lines,
-                                   self.salesman.currentData(), mode, "", None, self.td.value(), self.cd.value(), self.freight.value())
+                                   self.salesman.currentData(), mode, "", None, self.td.value(), self.cd.value(), self.freight.value(), self.tcs.value())
                 if ok:
                     orders.close_order(self.conn, self.from_order, trading.get_invoice(self.conn, inv_id)["inv_no"])
         elif self.editing:
             ok, inv_id = guard(self, trading.edit_sale, self.conn, self.editing, self.cust["id"], qdate_to_iso(self.date.date()), lines,
-                               self.salesman.currentData(), mode, "", self.td.value(), self.cd.value(), self.freight.value())
+                               self.salesman.currentData(), mode, "", self.td.value(), self.cd.value(), self.freight.value(), self.tcs.value())
         else:
             ok, inv_id = guard(self, trading.create_sale, self.conn, self.cust["id"], qdate_to_iso(self.date.date()), lines,
-                               self.salesman.currentData(), mode, "", None, self.td.value(), self.cd.value(), self.freight.value())
+                               self.salesman.currentData(), mode, "", None, self.td.value(), self.cd.value(), self.freight.value(), self.tcs.value())
         if not ok:
             return
         was_edit = bool(self.editing)

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, APP_VERSION, auth, backup, masters, updater
 from .common import GREEN, Page, label, warn
+from .accounts_ui import AccountsPage
 from .bills import BillsPage
 from .masters import MastersPage
 from .orders import OrdersPage
@@ -50,7 +51,7 @@ class LoginDialog(QDialog):
 
 NAV = [("Dashboard", DashboardPage, ""), ("Sales", SalesPage, "F2"), ("Purchase", PurchasePage, "F3"), ("Returns", ReturnsPage, "F5"),
        ("Saved bills", BillsPage, "F9"), ("Orders & challans", OrdersPage, "F11"), ("Receipts & Payments", ReceiptsPage, "F4"), ("Stock & Expiry", StockPage, "F6"), ("Reports", ReportsPage, "F7"),
-       ("Masters", MastersPage, "F8"), ("Settings", SettingsPage, "")]
+       ("Masters", MastersPage, "F8"), ("Accounts & banking", AccountsPage, "F12"), ("Settings", SettingsPage, "")]
 
 
 class NavDelegate(QStyledItemDelegate):

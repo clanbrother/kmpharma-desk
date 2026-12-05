@@ -221,3 +221,76 @@ def test_orders_and_challan(conn):
     assert trading.available_batches(conn, item)[0]["qty"] == 70
     orders.cancel_order(conn, so)
     assert not backup.integrity_report(conn)
+
+
+def test_tcs_schemes_finance(conn, tmp_path):
+    from pharmadesk import finance, backup, govjson
+    cust, sup, item = mk(conn)
+    trading.create_purchase(conn, sup, "F1", "2026-12-01", [dict(item_id=item, batch_no="f1", expiry="03/28", qty=100, rate=20, mrp=40, sale_rate=25)])
+    b = trading.available_batches(conn, item, "2026-12-05")[0]
+    # TCS adds to the bill and the ledger
+    inv = trading.create_sale(conn, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=10, rate=100)], tcs_pct=1)
+    d = trading.get_invoice(conn, inv)
+    assert d["tcs_amt"] == 11.2 and d["total"] == 1131 and accounts.party_balance(conn, cust) == 1131
+    # dated scheme beats the plain offer only inside its dates
+    masters.save_scheme(conn, dict(item_id=item, buy=10, free=3, from_date="2026-12-01", to_date="2026-12-31"))
+    assert trading.best_scheme(conn, item, "2026-12-10") == (10, 3)
+    assert trading.best_scheme(conn, item, "2027-01-10") == (6, 1)
+    # cash book: cash sale shows, expense and contra move money
+    finance.set_cash_opening(conn, 1000)
+    trading.create_sale(conn, cust, "2026-12-06", [dict(item_id=item, batch_id=b["id"], qty=1, rate=100)], pay_mode="CASH")
+    bank = finance.save_bank(conn, dict(name="HDFC", opening=5000))
+    finance.add_voucher(conn, "EXP", "2026-12-06", 100, "Rent", from_acc="CASH")
+    finance.add_voucher(conn, "CONTRA", "2026-12-06", 300, from_acc="CASH", to_acc=f"BANK:{bank}")
+    op, rows, cl = finance.cash_book(conn, "2026-12-01", "2026-12-31", "CASH")
+    assert op == 1000 and cl == 1000 + 112 - 100 - 300
+    assert finance.cash_book(conn, "2026-12-01", "2026-12-31", f"BANK:{bank}")[2] == 5300
+    # cheque return puts the bill back and adds the bank charge
+    rc = accounts.save_receipt(conn, cust, "2026-12-07", 1131, "Cheque", "123", bank_id=bank)
+    assert not accounts.pending_bills(conn, cust)
+    finance.return_cheque(conn, rc, "2026-12-09", charge=250)
+    assert accounts.party_balance(conn, cust) == 1131 + 250
+    assert [p["pending"] for p in accounts.pending_bills(conn, cust)].count(1131) == 1
+    with pytest.raises(BusinessError):
+        finance.return_cheque(conn, rc, "2026-12-09")
+    assert finance.cash_book(conn, "2026-12-01", "2026-12-31", f"BANK:{bank}")[2] == 5300
+    assert finance.profit_and_loss(conn, "2026-12-01", "2026-12-31")[1][-1][0].startswith("NET PROFIT")
+    finance.day_book(conn, "2026-12-01", "2026-12-31"); finance.deposit_slip  # callable
+    # bulk edit
+    ids = [r["id"] for r in masters.list_items(conn)]
+    masters.bulk_update(conn, "items", ids, "sale_rate", "set", 50)
+    masters.bulk_update(conn, "items", ids, "sale_rate", "pct_up", 10)
+    assert all(abs(masters.get_item(conn, i)["sale_rate"] - 55) < 0.01 for i in ids)
+    with pytest.raises(BusinessError):
+        masters.bulk_update(conn, "items", ids, "name", "set", "x")
+    # government files need pincode / GSTIN: they must explain what is missing, not crash
+    with pytest.raises(BusinessError):
+        govjson.einvoice_json(conn, "2026-12-01", "2026-12-31")
+    assert not backup.integrity_report(conn)
+
+
+def test_gov_files(conn, tmp_path):
+    import json
+    from pharmadesk import govjson
+    cust, sup, item = mk(conn)
+    conn.execute("UPDATE company SET gstin='33ABCDE1234F1Z5', address='12 Main St, Chennai 600001' WHERE id=1")
+    conn.execute("UPDATE parties SET gstin='33PQRST5678G1Z2', pincode='600002' WHERE id=?", (cust,))
+    conn.execute("UPDATE parties SET gstin='33LMNOP1111A1Z9' WHERE id=?", (sup,))
+    conn.execute("UPDATE items SET hsn='3004' WHERE id=?", (item,))
+    trading.create_purchase(conn, sup, "INV-007", "2026-12-01", [dict(item_id=item, batch_no="g1", expiry="03/28", qty=100, rate=20, mrp=40, sale_rate=25)])
+    b = trading.available_batches(conn, item, "2026-12-05")[0]
+    trading.create_sale(conn, cust, "2026-12-05", [dict(item_id=item, batch_id=b["id"], qty=20, rate=3000, disc_pct=0)], freight=50, tcs_pct=1)
+    inv, skipped = govjson.einvoice_json(conn, "2026-12-01", "2026-12-31")
+    assert not skipped and len(inv) == 1
+    v = inv[0]["ValDtls"]; i = inv[0]["ItemList"][0]
+    assert abs(v["AssVal"] + v["CgstVal"] + v["SgstVal"] + v["IgstVal"] - v["Discount"] + v["OthChrg"] + v["RndOffAmt"] - v["TotInvVal"]) < 0.011
+    assert i["AssAmt"] == v["AssVal"] and inv[0]["BuyerDtls"]["Pin"] == 600002
+    ew, sk = govjson.ewaybill_json(conn, "2026-12-01", "2026-12-31", vehicle_no="TN 01 AB 1234", distance=10)
+    assert len(ew["billLists"]) == 1 and ew["billLists"][0]["vehicleNo"] == "TN01AB1234"
+    f = tmp_path / "2b.json"
+    f.write_text(json.dumps({"data": {"docdata": {"b2b": [{"ctin": "33LMNOP1111A1Z9", "trdnm": "ABC", "inv": [
+        {"inum": "inv-007", "dt": "01-12-2026", "val": 2240, "txval": 2000, "igst": 0, "cgst": 120, "sgst": 120},
+        {"inum": "X9", "dt": "02-12-2026", "val": 100, "txval": 90, "igst": 10, "cgst": 0, "sgst": 0}]}]}}}))
+    cols, rows = govjson.compare_gstr2b(conn, str(f), "2026-12-01", "2026-12-31")
+    st = sorted(r[0] for r in rows)
+    assert st == ["Matched", "On portal only"], st

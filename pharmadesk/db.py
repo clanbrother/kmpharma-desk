@@ -209,6 +209,24 @@ MIGRATIONS: list = [
         gst_rate REAL DEFAULT 12, taxable REAL DEFAULT 0, cgst REAL DEFAULT 0, sgst REAL DEFAULT 0, igst REAL DEFAULT 0, amount REAL DEFAULT 0)""",
     "CREATE INDEX IF NOT EXISTS ix_ol_order ON order_lines(order_id)",
     "ALTER TABLE return_lines ADD COLUMN mrp REAL DEFAULT 0",
+    "ALTER TABLE sales_invoices ADD COLUMN tcs_pct REAL DEFAULT 0",
+    "ALTER TABLE sales_invoices ADD COLUMN tcs_amt REAL DEFAULT 0",
+    """CREATE TABLE IF NOT EXISTS banks(
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, branch TEXT, account_no TEXT, ifsc TEXT,
+        opening REAL DEFAULT 0, active INTEGER DEFAULT 1)""",
+    """CREATE TABLE IF NOT EXISTS schemes(
+        id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), buy INTEGER NOT NULL, free INTEGER NOT NULL,
+        from_date TEXT, to_date TEXT, note TEXT, active INTEGER DEFAULT 1)""",
+    "CREATE INDEX IF NOT EXISTS ix_schemes_item ON schemes(item_id)",
+    """CREATE TABLE IF NOT EXISTS vouchers(
+        id INTEGER PRIMARY KEY, doc_no TEXT NOT NULL UNIQUE, date TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('EXP','CONTRA','INC')),
+        head TEXT, from_acc TEXT, to_acc TEXT, amount REAL NOT NULL, narration TEXT, status TEXT DEFAULT 'ACTIVE')""",
+    "ALTER TABLE receipts ADD COLUMN bank_id INTEGER",
+    "ALTER TABLE receipts ADD COLUMN returned_on TEXT",
+    "ALTER TABLE parties ADD COLUMN bank_name TEXT",
+    "ALTER TABLE parties ADD COLUMN bank_acc TEXT",
+    "ALTER TABLE parties ADD COLUMN bank_ifsc TEXT",
 ]
 
 

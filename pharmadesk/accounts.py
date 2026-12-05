@@ -68,7 +68,7 @@ def pending_bills(conn, party_id: int, as_on: str = None):
 
 
 def save_receipt(conn, party_id, date, amount, mode="CASH", ref="", narration="",
-                 allocations=None, auto_invoice_id=None):
+                 allocations=None, auto_invoice_id=None, bank_id=None):
     """Money in from a customer (RC) or out to a supplier (PY).
     allocations: [(doc_type, doc_id, amount)]. If None, settles the oldest bills first;
     any extra stays as an advance on the party's account."""
@@ -97,8 +97,8 @@ def save_receipt(conn, party_id, date, amount, mode="CASH", ref="", narration=""
                 raise BusinessError("You are settling more than a bill's pending amount.")
         doc_no = next_number(conn, kind, date)
         rid = conn.execute(
-            "INSERT INTO receipts(kind,doc_no,date,party_id,amount,mode,ref,narration,auto_invoice_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?)", (kind, doc_no, date, party_id, amount, mode, ref, narration, auto_invoice_id)
+            "INSERT INTO receipts(kind,doc_no,date,party_id,amount,mode,ref,narration,auto_invoice_id,bank_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)", (kind, doc_no, date, party_id, amount, mode, ref, narration, auto_invoice_id, bank_id)
         ).lastrowid
         for dt, did, amt in allocations:
             if D(amt) > 0:

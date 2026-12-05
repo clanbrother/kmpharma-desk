@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import accounts
+from .. import accounts, finance
 from ..core import fmt_date
 from .common import GREEN, RED, Page, PartyCombo, ask, card, date_edit, fill, guard, label, make_table, money, qdate_to_iso, warn
 
@@ -23,7 +23,8 @@ class _Entry(QWidget):
         self.mode = QComboBox(); self.mode.addItems(["Cash", "UPI", "Cheque", "Bank transfer", "Card"])
         self.ref = QLineEdit(); self.ref.setPlaceholderText("Cheque / UTR no (optional)")
         word = "Received from" if ptype == "C" else "Paid to"
-        for t, w in ((word, self.party), ("Date", self.date), ("Amount", self.amount), ("Mode", self.mode), ("Reference", self.ref)):
+        self.bank = QComboBox(); self.bank.setMinimumWidth(130)
+        for t, w in ((word, self.party), ("Date", self.date), ("Amount", self.amount), ("Mode", self.mode), ("Bank", self.bank), ("Reference", self.ref)):
             col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col)
         root.addWidget(card(top))
         self.bal = QLabel(""); root.addWidget(self.bal)
@@ -36,7 +37,18 @@ class _Entry(QWidget):
         b = QHBoxLayout(); b.addWidget(self.narr, 1); b.addWidget(self.save_btn); root.addLayout(b)
         self.party.currentIndexChanged.connect(self.load); self.party.lineEdit().editingFinished.connect(self.load)
         self.save_btn.clicked.connect(self.save)
+        self.mode.currentIndexChanged.connect(self.mode_changed)
         self._pid = None
+        self.load_banks()
+
+    def load_banks(self):
+        self.bank.clear(); self.bank.addItem("—", None)
+        for b in finance.list_banks(self.conn):
+            self.bank.addItem(b["name"], b["id"])
+        self.mode_changed()
+
+    def mode_changed(self, *_):
+        self.bank.setVisible(self.mode.currentText().lower() != "cash" and self.bank.count() > 1)
 
     def load(self, *_):
         pid = self.party.party_id()
@@ -57,7 +69,7 @@ class _Entry(QWidget):
                 self.table.setItem(r, c, it)
 
     def reload(self):
-        self.party.reload(); self._pid = -1; self.load()
+        self.party.reload(); self._pid = -1; self.load(); self.load_banks()
 
     def save(self):
         pid = self.party.party_id()
@@ -77,7 +89,7 @@ class _Entry(QWidget):
         if manual and amt <= 0:
             amt = round(sum(m[2] for m in manual), 2)
         ok, _ = guard(self, accounts.save_receipt, self.conn, pid, qdate_to_iso(self.date.date()), amt, self.mode.currentText().upper(),
-                      self.ref.text(), self.narr.text(), manual or None)
+                      self.ref.text(), self.narr.text(), manual or None, None, self.bank.currentData() if self.mode.currentText().lower() != "cash" else None)
         if ok:
             self.main.toast(("Receipt" if self.ptype == "C" else "Payment") + f" of ₹ {money(amt)} saved")
             self.amount.setValue(0); self.ref.clear(); self.narr.clear(); self._pid = -1; self.load()

@@ -44,6 +44,20 @@ def scheme_free(buy: int, free: int, qty: int) -> int:
     return 0
 
 
+def best_scheme(conn, item_id: int, date: str = None):
+    """The scheme to apply today: a dated scheme from the scheme master if one is running (best one wins),
+    otherwise the plain offer saved on the medicine. Returns (buy, free)."""
+    date = date or today_iso()
+    rows = conn.execute(
+        "SELECT buy, free FROM schemes WHERE item_id=? AND active=1 AND (from_date IS NULL OR from_date='' OR from_date<=?) "
+        "AND (to_date IS NULL OR to_date='' OR to_date>=?)", (item_id, date, date)).fetchall()
+    if rows:
+        b = max(rows, key=lambda r: r["free"] / r["buy"] if r["buy"] else 0)
+        return b["buy"], b["free"]
+    it = conn.execute("SELECT scheme_buy, scheme_free FROM items WHERE id=?", (item_id,)).fetchone()
+    return (it["scheme_buy"], it["scheme_free"]) if it else (0, 0)
+
+
 def search_items(conn, text: str, on_date: str = None, limit: int = 40):
     """Pop-up list: every item whose name contains all the typed words. Names that start with the
     text come first, then items in stock."""
@@ -232,9 +246,9 @@ def create_purchase(conn, supplier_id, bill_no, date, lines, narration="", numbe
     return bid
 
 
-def preview_totals(lines, interstate=False, td_pct=0, cd_pct=0, freight=0):
+def preview_totals(lines, interstate=False, td_pct=0, cd_pct=0, freight=0, tcs_pct=0):
     """Totals for the on-screen summary (lines: qty, rate, disc_pct, gst_rate)."""
-    return bill_totals([calc_line(l["qty"], l["rate"], eff_disc(l.get("disc_pct") or 0, td_pct), l["gst_rate"], interstate) for l in lines], cd_pct, freight)
+    return bill_totals([calc_line(l["qty"], l["rate"], eff_disc(l.get("disc_pct") or 0, td_pct), l["gst_rate"], interstate) for l in lines], cd_pct, freight, tcs_pct)
 
 
 def cancel_purchase(conn, bill_id: int, reason: str = ""):
@@ -264,7 +278,7 @@ def credit_check(conn, customer_id: int, new_amount) -> dict:
     return {"balance": bal, "limit": limit, "after": after, "exceeded": bool(limit and after > limit)}
 
 
-def create_sale(conn, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", number=None, td_pct=0, cd_pct=0, freight=0):
+def create_sale(conn, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", number=None, td_pct=0, cd_pct=0, freight=0, tcs_pct=0):
     """lines: item_id, batch_id, qty, free_qty, rate, mrp, disc_pct, gst_rate (optional)"""
     if not lines:
         raise BusinessError("Add at least one item.")
@@ -300,11 +314,11 @@ def create_sale(conn, customer_id, date, lines, salesman_id=None, pay_mode="CRED
                  f2(c["igst"]), f2(c["amount"])))
             stock_move(conn, date, b["item_id"], b["id"], 0, qty + free, "SI", inv_id, inv_no)
             calcs.append(c)
-        t = bill_totals(calcs, cd_pct, freight)
+        t = bill_totals(calcs, cd_pct, freight, tcs_pct)
         conn.execute(
-            "UPDATE sales_invoices SET taxable=?,cgst=?,sgst=?,igst=?,round_off=?,total=?,td_pct=?,cd_pct=?,cd_amt=?,freight=? WHERE id=?",
+            "UPDATE sales_invoices SET taxable=?,cgst=?,sgst=?,igst=?,round_off=?,total=?,td_pct=?,cd_pct=?,cd_amt=?,freight=?,tcs_pct=?,tcs_amt=? WHERE id=?",
             (f2(t["taxable"]), f2(t["cgst"]), f2(t["sgst"]), f2(t["igst"]), f2(t["round_off"]), f2(t["total"]),
-             f2(td_pct or 0), f2(cd_pct or 0), f2(t["cd_amt"]), f2(t["freight"]), inv_id))
+             f2(td_pct or 0), f2(cd_pct or 0), f2(t["cd_amt"]), f2(t["freight"]), f2(tcs_pct or 0), f2(t["tcs_amt"]), inv_id))
         post_ledger(conn, customer_id, date, "SI", inv_id, inv_no, debit=t["total"], narration=narration)
         if pay_mode != "CREDIT":
             from .accounts import save_receipt
@@ -460,13 +474,13 @@ def _editable(conn, table, doc_id, label):
     return r
 
 
-def edit_sale(conn, inv_id, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", td_pct=0, cd_pct=0, freight=0):
+def edit_sale(conn, inv_id, customer_id, date, lines, salesman_id=None, pay_mode="CREDIT", narration="", td_pct=0, cd_pct=0, freight=0, tcs_pct=0):
     """Replace a saved invoice: old one is cancelled (stock restored), a new one is saved under the SAME number."""
     with transaction(conn):
         old = _editable(conn, "sales_invoices", inv_id, "Invoice")
         cancel_sale(conn, inv_id, "Edited")
         conn.execute("UPDATE sales_invoices SET inv_no=? WHERE id=?", (f"{old['inv_no']}~edited{inv_id}", inv_id))
-        new_id = create_sale(conn, customer_id, date, lines, salesman_id, pay_mode, narration, number=old["inv_no"], td_pct=td_pct, cd_pct=cd_pct, freight=freight)
+        new_id = create_sale(conn, customer_id, date, lines, salesman_id, pay_mode, narration, number=old["inv_no"], td_pct=td_pct, cd_pct=cd_pct, freight=freight, tcs_pct=tcs_pct)
         audit(conn, "sale_edit", old["inv_no"])
     return new_id
 

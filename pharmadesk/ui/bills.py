@@ -72,6 +72,8 @@ def load_doc(conn, kind, doc_id):
         adj.append(f"Cash discount −{d['cd_amt']:,.2f} ({d['cd_pct']:g}%)")
     if d.get("freight"):
         adj.append(f"Freight +{d['freight']:,.2f}")
+    if d.get("tcs_amt"):
+        adj.append(f"TCS +{d['tcs_amt']:,.2f} ({d['tcs_pct']:g}%)")
     if adj:
         head["extra"] += "   ·   " + "   ·   ".join(adj)
     head.update(date=d["date"], status=d["status"], historical=bool(d.get("historical")), cancel_reason=d.get("cancel_reason"),

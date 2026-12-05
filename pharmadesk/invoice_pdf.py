@@ -63,6 +63,8 @@ def invoice_pdf(conn, inv_id, out_path=None) -> Path:
         tot.append([f"Cash discount {inv.get('cd_pct') or 0:g}%", "-" + indian(inv["cd_amt"])])
     if inv.get("freight"):
         tot.append(["Freight", indian(inv["freight"])])
+    if inv.get("tcs_amt"):
+        tot.append([f"TCS {inv.get('tcs_pct') or 0:g}%", indian(inv["tcs_amt"])])
     tot += [["Round off", f"{inv['round_off']:+.2f}"], ["NET TOTAL", indian(inv["total"])]]
     tt = Table(tot, colWidths=[28 * mm, 30 * mm])
     tt.setStyle(TableStyle([("FONTSIZE", (0, 0), (-1, -1), 8), ("ALIGN", (1, 0), (1, -1), "RIGHT"), ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
