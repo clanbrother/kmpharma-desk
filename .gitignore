@@ -6,3 +6,12 @@ build/
 dist/
 *.spec
 *.db
+
+# never commit business data
+*.bak
+*.db
+*.db-wal
+*.db-shm
+*.zip
+*.xlsx
+shakthi_in/

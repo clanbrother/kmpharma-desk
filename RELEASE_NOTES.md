@@ -1,1 +1,1 @@
-Customer area + email, calendar icon on dates, nicer medicine pop-up, batch number prompt, email invoice after billing (Settings > Email).
+Import your whole Shakthi backup (.bak): medicines, parties, stock, all bills, returns, receipts, ledger and the rest in a Shakthi archive. Click FY at top-left to see previous years. More customer / medicine fields.

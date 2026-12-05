@@ -95,8 +95,13 @@ class MainWindow(QMainWindow):
         badge = QLabel("KM"); badge.setAlignment(Qt.AlignCenter); badge.setFixedSize(40, 40)
         badge.setStyleSheet("background:#25a287;color:white;font-weight:700;font-size:15px;border-radius:10px;")
         from ..core import fy_of, today_iso
-        bt = QLabel(f"<div style='color:white;font-size:15px;font-weight:700'>{APP_NAME}</div><div style='color:#9fcdc0;font-size:12px'>FY {fy_of(today_iso())} · {masters.get_company(conn)['name']}</div>")
-        brand.addWidget(badge); brand.addWidget(bt, 1); side.addLayout(brand)
+        self.fy_choice = fy_of(today_iso())            # "26-27" = one year, "all" = every year
+        self.fy_btn = QPushButton(); self.fy_btn.setCursor(Qt.PointingHandCursor); self.fy_btn.setFlat(True)
+        self.fy_btn.setStyleSheet("QPushButton{color:white;text-align:left;border:none;padding:0;background:transparent;}"
+                                  "QPushButton:hover{background:transparent;}")
+        self.fy_btn.clicked.connect(self.pick_fy)
+        self._set_fy_text()
+        brand.addWidget(badge); brand.addWidget(self.fy_btn, 1); side.addLayout(brand)
         self.nav = QListWidget(); self.nav.setObjectName("nav"); self.nav.setItemDelegate(NavDelegate(self.nav)); self.nav.setMouseTracking(True); side.addWidget(self.nav, 1)
         h.addWidget(sidebar)
         self.stack = QStackedWidget(); h.addWidget(self.stack, 1)
@@ -129,6 +134,46 @@ class MainWindow(QMainWindow):
         self.nav.blockSignals(True); self.nav.setCurrentRow(i); self.nav.blockSignals(False)
         self.stack.setCurrentIndex(i)
         self.pages[i].refresh()
+
+    # ---- financial year switch (click the name at the top of the sidebar)
+    def _set_fy_text(self):
+        co = masters.get_company(self.conn)["name"]
+        fy = "All years" if self.fy_choice == "all" else f"FY 20{self.fy_choice[:2]}-{self.fy_choice[3:]}"
+        self.fy_btn.setText(f"{APP_NAME}\n{fy}  ▾")
+        self.fy_btn.setToolTip(f"{co} - click to switch financial year or see all years")
+        self.fy_btn.setStyleSheet("QPushButton{color:white;text-align:left;border:none;padding:0;background:transparent;font-size:15px;font-weight:700;}")
+
+    def fy_dates(self):
+        """(from, to) ISO dates for the chosen year, or for all years."""
+        from ..core import fy_range, today_iso
+        if self.fy_choice == "all":
+            first = self.conn.execute("SELECT MIN(d) FROM (SELECT MIN(date) d FROM sales_invoices UNION ALL SELECT MIN(date) FROM purchase_bills)").fetchone()[0]
+            return (first or "2000-04-01"), today_iso()
+        y = 2000 + int(self.fy_choice[:2])
+        return fy_range(f"{y}-04-01")
+
+    def pick_fy(self):
+        from PySide6.QtWidgets import QMenu
+        from ..core import fy_of, today_iso
+        first = self.conn.execute("SELECT MIN(d) FROM (SELECT MIN(date) d FROM sales_invoices UNION ALL SELECT MIN(date) FROM purchase_bills)").fetchone()[0]
+        cur = fy_of(today_iso()); years = [cur]
+        if first:
+            y = 2000 + int(fy_of(first)[:2])
+            while y < 2000 + int(cur[:2]):
+                years.append(f"{y % 100:02d}-{(y + 1) % 100:02d}"); y += 1
+        years = sorted(set(years), reverse=True)
+        m = QMenu(self)
+        for fy in years:
+            a = m.addAction(f"FY 20{fy[:2]}-{fy[3:]}" + ("   (current year)" if fy == cur else ""))
+            a.setCheckable(True); a.setChecked(self.fy_choice == fy); a.setData(fy)
+        if len(years) > 1:
+            m.addSeparator()
+            a = m.addAction("All years together (current + previous)"); a.setCheckable(True); a.setChecked(self.fy_choice == "all"); a.setData("all")
+        pick = m.exec(self.fy_btn.mapToGlobal(self.fy_btn.rect().bottomLeft()))
+        if pick:
+            self.fy_choice = pick.data(); self._set_fy_text()
+            self.toast("Showing " + ("all years" if self.fy_choice == "all" else f"FY 20{self.fy_choice[:2]}-{self.fy_choice[3:]}"))
+            self.reload_all()
 
     def toast(self, text):
         self.statusBar().showMessage("✔ " + text, 6000)

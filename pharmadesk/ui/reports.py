@@ -49,7 +49,13 @@ class ReportsPage(Page):
         self.list.setCurrentRow(0)
 
     def refresh(self):
-        self.cust.reload(); self.sup.reload(); self.d2.setDate(QDate.currentDate()); self.run()
+        self.cust.reload(); self.sup.reload()
+        if self.main:
+            a, b = self.main.fy_dates()
+            self.d1.setDate(QDate.fromString(a, "yyyy-MM-dd")); self.d2.setDate(QDate.fromString(min(b, today_iso()), "yyyy-MM-dd"))
+        else:
+            self.d2.setDate(QDate.currentDate())
+        self.run()
 
     def pick(self, row):
         need = REPORTS[row][2] if row >= 0 else ""

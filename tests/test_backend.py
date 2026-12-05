@@ -114,10 +114,10 @@ def test_updater_and_migration(tmp_path, monkeypatch):
     c = db.connect(str(tmp_path / "m.db"))
     base = 1 + len(db.MIGRATIONS)
     assert c.execute("PRAGMA user_version").fetchone()[0] == base
-    monkeypatch.setattr(db, "MIGRATIONS", db.MIGRATIONS + ["ALTER TABLE items ADD COLUMN barcode TEXT"])
+    monkeypatch.setattr(db, "MIGRATIONS", db.MIGRATIONS + ["ALTER TABLE items ADD COLUMN zz_future TEXT"])
     db.init_db(c)
     assert c.execute("PRAGMA user_version").fetchone()[0] == base + 1
-    c.execute("SELECT barcode FROM items")
+    c.execute("SELECT zz_future FROM items")
     db.init_db(c)  # idempotent
     assert list((tmp_path / "backups").glob("*before_upgrade*"))
 
@@ -135,3 +135,20 @@ def test_old_database_gets_new_columns(tmp_path):
     assert masters.party_label(masters.get_party(c, pid)) == "VIJAY MEDICALS - Manali"
     with pytest.raises(BusinessError):
         masters.save_party(c, {"type": "C", "name": "BAD", "email": "nope"})
+
+
+def test_new_fields_and_archive(tmp_path):
+    conn = db.connect(tmp_path / "t.db")
+    pid = masters.save_party(conn, {"type": "C", "name": "X MEDICALS", "area": "Manali", "pincode": "600068", "pan": "ABCDE1234F", "mobile": "9999999999",
+                                    "contact_person": "Ravi", "cd_percent": 2})
+    row = conn.execute("SELECT * FROM parties WHERE id=?", (pid,)).fetchone()
+    assert row["pincode"] == "600068" and row["contact_person"] == "Ravi" and row["cd_percent"] == 2
+    iid = masters.save_item(conn, {"name": "TEST TAB", "gst_rate": 5, "generic_name": "Paracetamol", "barcode": "123", "max_stock": 50})
+    r = conn.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone()
+    assert r["generic_name"] == "Paracetamol" and r["max_stock"] == 50
+    conn.execute("INSERT INTO shakthi_archive(tbl,fy,data) VALUES('PO_MST_TBL','2026-27','{\"A\":1}')")
+    assert conn.execute("SELECT COUNT(*) FROM shakthi_archive").fetchone()[0] == 1
+    from pharmadesk import shakthi_import
+    assert shakthi_import.has_business_data(conn)
+    shakthi_import.reset_business_data(conn)
+    assert not shakthi_import.has_business_data(conn)

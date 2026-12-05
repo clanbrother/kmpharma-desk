@@ -106,7 +106,30 @@ def get_party(conn, party_id: int) -> dict:
     return dict(row)
 
 
+PARTY_EXTRA = ("pincode", "pan", "fssai", "contact_person", "mobile", "category")
+ITEM_EXTRA = ("generic_name", "form", "barcode")
+
+
+def _save_extra(conn, table, rid, data, text_cols, num_cols=()):
+    sets, vals = [], []
+    for c in text_cols:
+        if c in data:
+            sets.append(f"{c}=?"); vals.append((data.get(c) or "").strip())
+    for c in num_cols:
+        if c in data:
+            sets.append(f"{c}=?"); vals.append(float(data.get(c) or 0))
+    if sets:
+        conn.execute(f"UPDATE {table} SET {','.join(sets)} WHERE id=?", vals + [rid])
+
+
 def save_party(conn, data: dict) -> int:
+    pid = _save_party(conn, data)
+    with transaction(conn):
+        _save_extra(conn, "parties", pid, data, PARTY_EXTRA, ("cd_percent",))
+    return pid
+
+
+def _save_party(conn, data: dict) -> int:
     name = (data.get("name") or "").strip()
     ptype = data.get("type")
     if ptype not in ("C", "S"):
@@ -165,11 +188,20 @@ def get_item(conn, item_id: int) -> dict:
 
 
 def save_item(conn, data: dict) -> int:
+    iid = _save_item(conn, data)
+    with transaction(conn):
+        _save_extra(conn, "items", iid, data, ITEM_EXTRA)
+        if "max_stock" in data:
+            conn.execute("UPDATE items SET max_stock=? WHERE id=?", (int(data.get("max_stock") or 0), iid))
+    return iid
+
+
+def _save_item(conn, data: dict) -> int:
     name = (data.get("name") or "").strip().upper()
     if not name:
         raise BusinessError("Item name is required.")
     gst = float(data.get("gst_rate") if data.get("gst_rate") not in (None, "") else 12)
-    if gst not in GST_RATES:
+    if gst not in GST_RATES and not data.get("id"):
         raise BusinessError("GST rate must be one of 0, 5, 12, 18 or 28.")
     sched = data.get("schedule") or ""
     if sched not in ("", "H", "H1", "X"):

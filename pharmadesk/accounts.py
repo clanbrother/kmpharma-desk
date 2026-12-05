@@ -53,10 +53,11 @@ def pending_bills(conn, party_id: int, as_on: str = None):
     q = conn.execute("SELECT id, COALESCE(bill_no,'OPENING') AS no, date, amount AS total FROM opening_bills WHERE party_id=?", (party_id,))
     rows += [("OB", r) for r in q]
     out = []
+    paid_map = {(r[0], r[1]): r[2] for r in conn.execute(
+        "SELECT a.doc_type, a.doc_id, SUM(a.amount) FROM alloc a JOIN receipts rc ON rc.id=a.receipt_id "
+        "WHERE rc.party_id=? AND rc.status='ACTIVE' GROUP BY a.doc_type, a.doc_id", (party_id,))}
     for dt, r in rows:
-        paid = conn.execute(
-            "SELECT COALESCE(SUM(a.amount),0) FROM alloc a JOIN receipts rc ON rc.id=a.receipt_id "
-            "WHERE a.doc_type=? AND a.doc_id=? AND rc.status='ACTIVE'", (dt, r["id"])).fetchone()[0]
+        paid = paid_map.get((dt, r["id"]), 0)
         pend = float(r2(D(r["total"]) - D(paid)))
         if pend > 0.004:
             out.append({"doc_type": dt, "doc_id": r["id"], "doc_no": r["no"], "date": r["date"],

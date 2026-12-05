@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 
 from .. import auth, backup, exporter, importer, mailer, masters, paths
 from ..core import BusinessError, today_iso
+from .shakthi_ui import ArchiveTab, ShakthiImportTab
 from .common import Page, ask, card, fill, guard, info, label, make_table, open_file, warn
 
 
@@ -111,7 +112,9 @@ class SettingsPage(Page):
         root.addLayout(self.title_bar("Settings"))
         self.tabs = QTabWidget(); root.addWidget(self.tabs)
         self.tabs.addTab(self._company_tab(), "Company && invoice")
-        self.import_tab = ImportTab(conn, main); self.tabs.addTab(self.import_tab, "Import data")
+        self.shakthi_tab = ShakthiImportTab(conn, main); self.tabs.addTab(self.shakthi_tab, "Import Shakthi backup")
+        self.import_tab = ImportTab(conn, main); self.tabs.addTab(self.import_tab, "Import Excel / CSV")
+        self.archive_tab = ArchiveTab(conn, main); self.tabs.addTab(self.archive_tab, "Shakthi archive")
         self.tabs.addTab(self._export_tab(), "Export data")
         self.tabs.addTab(self._email_tab(), "Email")
         self.tabs.addTab(self._backup_tab(), "Backup && restore")
@@ -264,6 +267,7 @@ class SettingsPage(Page):
         self.check_out.setPlainText("✔ Everything adds up. No problems found." if not p else "\n".join("• " + x for x in p))
 
     def refresh(self):
+        self.archive_tab.refresh()
         c = masters.get_company(self.conn)
         for k, e in self.co.items():
             e.setText(str(c.get(k) or ""))

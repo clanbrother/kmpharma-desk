@@ -103,7 +103,8 @@ class MastersPage(Page):
             ("schedule", "Schedule", "combo", [("None", ""), ("H", "H"), ("H1", "H1"), ("X", "X")]),
             ("mrp", "MRP", "num", None), ("sale_rate", "Sale rate (PTR)", "num", None), ("pur_rate", "Purchase rate", "num", None),
             ("scheme", "Offer / scheme (buy+free, e.g. 6+1)", "text", None), ("min_stock", "Minimum stock alert", "int", None),
-            ("rack", "Rack", "text", None), ("active", "Active", "check", None)], v, save)
+            ("rack", "Rack", "text", None), ("generic_name", "Generic / salt name", "text", None), ("form", "Form", "text", None),
+            ("barcode", "Barcode", "text", None), ("max_stock", "Maximum stock", "int", None), ("active", "Active", "check", None)], v, save)
         return dlg.exec()
 
     def edit_party(self, rec, t):
@@ -111,7 +112,9 @@ class MastersPage(Page):
         fields = [("name", "Name", "text", None), ("address", "Address", "multiline", None), ("area", "Area (e.g. Manali, T. Nagar)", "text", None), ("city", "City", "text", None),
                   ("state_code", "State code (Tamil Nadu = 33)", "text", None), ("gstin", "GSTIN", "text", None),
                   ("phone", "Phone", "text", None), ("email", "Email (to send invoices)", "text", None), ("dl_no", "Drug licence no", "text", None),
-                  ("credit_limit", "Credit limit (₹, 0 = none)", "num", None), ("credit_days", "Credit days", "int", None)]
+                  ("credit_limit", "Credit limit (₹, 0 = none)", "num", None), ("credit_days", "Credit days", "int", None),
+                  ("pincode", "Pincode", "text", None), ("mobile", "Mobile", "text", None), ("contact_person", "Contact person", "text", None),
+                  ("pan", "PAN", "text", None), ("fssai", "FSSAI no", "text", None), ("category", "Category", "text", None), ("cd_percent", "Cash discount %", "num", None)]
         if t == "C":
             fields += [("salesman_id", "Salesman", "combo", sm), ("give_free", "Give free scheme to this customer", "check", None)]
         fields.append(("active", "Active", "check", None))
