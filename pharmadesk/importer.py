@@ -29,7 +29,9 @@ FIELDS = {
               ("gst_rate", "GST %", False)],
     "purchase": [("item", "Medicine name", True), ("batch_no", "Batch", True), ("expiry", "Expiry", True), ("qty", "Quantity", True),
                  ("pur_rate", "Purchase rate", True), ("free_qty", "Free qty", False), ("mrp", "MRP", False), ("sale_rate", "PTR / Sale rate", False),
-                 ("disc", "Discount %", False), ("gst_rate", "GST %", False), ("hsn", "HSN", False), ("pack", "Pack", False)],
+                 ("disc", "Discount %", False), ("gst_rate", "GST %", False), ("hsn", "HSN", False), ("pack", "Pack", False),
+                 ("repl", "Replacement qty (added to free)", False),
+                 ("inv_no", "Supplier bill no (whole bill)", False), ("inv_date", "Bill date (whole bill)", False), ("cd_pct", "Cash discount % (whole bill)", False)],
     "outstanding": [("party", "Party name", True), ("bill_no", "Bill no", False), ("date", "Bill date", False),
                     ("amount", "Pending amount", True)],
 }
@@ -62,6 +64,11 @@ SYN_PURCHASE = {
     "free_qty": ["free", "free qty", "fq", "free quantity", "scheme qty", "bonus"],
     "disc": ["disc", "disc %", "discount", "disc%", "dis", "dis %", "discount %"],
     "qty": ["qty", "quantity", "billed qty", "pack qty", "bill qty"],
+    "expiry": ["expiry", "exp", "exp date", "expdate", "expiry date", "exp."],
+    "repl": ["repl", "replacement", "repl qty", "replacement qty"],
+    "inv_no": ["invno", "inv no", "invoice no", "invoice number", "bill no", "bill number", "inv.no"],
+    "inv_date": ["date", "inv date", "invoice date", "bill date", "invdate"],
+    "cd_pct": ["cd%", "cd %", "cd", "cash discount", "cash disc", "cd per"],
 }
 
 
@@ -77,7 +84,24 @@ def read_table(path):
     """Returns (headers, rows) where rows are lists of plain Python values."""
     path = Path(path)
     ext = path.suffix.lower()
-    if ext in (".csv", ".txt", ".tsv"):
+    try:    # trust what is inside the file, not its extension (suppliers often save .xlsx data as .xls)
+        with open(path, "rb") as fh:
+            magic = fh.read(8)
+        if magic[:2] == b"PK":
+            ext = ".xlsx"
+        elif magic[:4] == b"\xd0\xcf\x11\xe0":
+            ext = ".xls"
+        elif ext in (".xls", ".xlsx", ".xlsm"):
+            head = path.read_bytes()[:2000].lower()
+            ext = ".html" if b"<table" in head or b"<html" in head else ".csv"
+    except OSError:
+        raise BusinessError("Cannot open the file. Is it open in Excel? Close it and try again.")
+    if ext == ".html":
+        import pandas as pd
+        df = pd.read_html(str(path))[0]
+        data = [list(df.columns)] + df.values.tolist()
+        data = [[("" if (isinstance(c, float) and c != c) else c) for c in r] for r in data]
+    elif ext in (".csv", ".txt", ".tsv"):
         for enc in ("utf-8-sig", "cp1252", "latin-1"):
             try:
                 text = path.read_text(encoding=enc)
@@ -88,7 +112,11 @@ def read_table(path):
         data = list(csv.reader(text.splitlines(), dialect))
     elif ext in (".xlsx", ".xlsm"):
         import openpyxl
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        try:
+            import io
+            wb = openpyxl.load_workbook(io.BytesIO(path.read_bytes()), read_only=True, data_only=True)   # bytes, so the file name's extension is ignored
+        except Exception:
+            raise BusinessError("This Excel file cannot be read. Open it in Excel and use Save As .xlsx, then try again.")
         data = [list(r) for r in wb.worksheets[0].iter_rows(values_only=True)]
     elif ext == ".xls":
         import xlrd
@@ -372,7 +400,7 @@ def prepare_purchase(conn, rows, mapping):
             gst_in = _get(row, mapping, "gst_rate")
             gst = _num(gst_in, it["gst_rate"] if it else 12) if gst_in not in (None, "") else (it["gst_rate"] if it else 12)
             rec = dict(item_id=it["id"] if it else None, name=name, batch_no=batch, expiry=exp, qty=qty,
-                       free_qty=int(_num(_get(row, mapping, "free_qty"))), rate=rate,
+                       free_qty=int(_num(_get(row, mapping, "free_qty"))) + int(_num(_get(row, mapping, "repl"))), rate=rate,
                        mrp=_num(_get(row, mapping, "mrp"), it["mrp"] if it else 0) or (it["mrp"] if it else 0),
                        sale_rate=_num(_get(row, mapping, "sale_rate")) or (it["sale_rate"] if it else 0),
                        disc_pct=_num(_get(row, mapping, "disc")), gst_rate=float(gst),
@@ -403,3 +431,19 @@ def purchase_lines(conn, prepared, create_missing=True):
             lines.append(dict(item_id=iid, name=rec["name"], batch_no=rec["batch_no"], expiry=rec["expiry"], qty=rec["qty"], free_qty=rec["free_qty"],
                               rate=rec["rate"], mrp=rec["mrp"], sale_rate=rec["sale_rate"], disc_pct=rec["disc_pct"], gst_rate=rec["gst_rate"]))
     return lines
+
+
+def purchase_meta(rows, mapping):
+    """Whole-bill values found in the file (bill no, date, cash discount %) – taken from the first filled row."""
+    meta = {}
+    for key, fn in (("inv_no", _txt), ("inv_date", _date), ("cd_pct", _num)):
+        if key not in mapping:
+            continue
+        for row in rows:
+            v = _get(row, mapping, key)
+            if v not in (None, ""):
+                v = fn(v)
+                if v not in (None, ""):
+                    meta[key] = v
+                    break
+    return meta

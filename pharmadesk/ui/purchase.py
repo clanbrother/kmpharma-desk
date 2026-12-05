@@ -155,6 +155,8 @@ class PurchasePage(Page):
         self.supplier.reload(); self.supplier.set_party(dlg.supplier.party_id())
         self.bill_no.setText(dlg.bill_no.text().strip()); self.date.setDate(dlg.date.date())
         self.lines += dlg.result_lines
+        if dlg.result_cd:
+            self.cd.setValue(dlg.result_cd)
         self.render()
         if self.main:
             self.main.toast(f"Imported {len(dlg.result_lines)} lines – check the total, then Save (F10)")
