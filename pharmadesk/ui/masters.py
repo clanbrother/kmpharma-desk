@@ -43,7 +43,7 @@ class _Tab(QWidget):
 class MastersPage(Page):
     def __init__(self, conn, main=None):
         super().__init__(conn, main)
-        root = QVBoxLayout(self); root.setContentsMargins(20, 14, 20, 14)
+        root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24)
         root.addLayout(self.title_bar("Masters", "Medicines, customers, suppliers and salesmen. Double-click a row to edit."))
         self.tabs = QTabWidget(); root.addWidget(self.tabs)
         c = conn

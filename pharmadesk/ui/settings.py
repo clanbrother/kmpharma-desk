@@ -107,15 +107,15 @@ class ImportTab(QWidget):
 class SettingsPage(Page):
     def __init__(self, conn, main=None):
         super().__init__(conn, main)
-        root = QVBoxLayout(self); root.setContentsMargins(20, 14, 20, 14)
+        root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24)
         root.addLayout(self.title_bar("Settings"))
         self.tabs = QTabWidget(); root.addWidget(self.tabs)
-        self.tabs.addTab(self._company_tab(), "Company & invoice")
+        self.tabs.addTab(self._company_tab(), "Company && invoice")
         self.import_tab = ImportTab(conn, main); self.tabs.addTab(self.import_tab, "Import data")
         self.tabs.addTab(self._export_tab(), "Export data")
-        self.tabs.addTab(self._backup_tab(), "Backup & restore")
-        self.tabs.addTab(self._security_tab(), "Password & data check")
-        self.tabs.addTab(self._about_tab(), "About & updates")
+        self.tabs.addTab(self._backup_tab(), "Backup && restore")
+        self.tabs.addTab(self._security_tab(), "Password && data check")
+        self.tabs.addTab(self._about_tab(), "About && updates")
 
     # ---- company
     def _company_tab(self):

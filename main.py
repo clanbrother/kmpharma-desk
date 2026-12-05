@@ -4,14 +4,14 @@ import sys
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pharmadesk import APP_NAME, db
-from pharmadesk.ui.common import QSS
+from pharmadesk.ui.common import apply_theme
 from pharmadesk.ui.main_window import LoginDialog, MainWindow
 
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setStyleSheet(QSS)
+    apply_theme(app)
     try:
         conn = db.connect()
     except Exception as e:

@@ -4,7 +4,7 @@ import threading
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QPushButton, QStackedWidget,
+    QFrame, QStyle, QStyledItemDelegate, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QPushButton, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -51,6 +51,33 @@ NAV = [("Dashboard", DashboardPage, ""), ("Sales", SalesPage, "F2"), ("Purchase"
        ("Masters", MastersPage, "F8"), ("Settings", SettingsPage, "")]
 
 
+class NavDelegate(QStyledItemDelegate):
+    """Menu row: name on the left, shortcut key on the right."""
+
+    def paint(self, painter, option, index):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QFont
+        painter.save()
+        r = QRectF(option.rect).adjusted(0, 2, 0, -2)
+        sel = bool(option.state & QStyle.State_Selected)
+        if sel:
+            painter.setRenderHint(painter.RenderHint.Antialiasing); painter.setPen(Qt.NoPen); painter.setBrush(QColor("#25a287")); painter.drawRoundedRect(r, 10, 10)
+        elif option.state & QStyle.State_MouseOver:
+            painter.setRenderHint(painter.RenderHint.Antialiasing); painter.setPen(Qt.NoPen); painter.setBrush(QColor("#1f6b5a")); painter.drawRoundedRect(r, 10, 10)
+        f = QFont(option.font); f.setBold(sel); painter.setFont(f)
+        painter.setPen(QColor("white" if sel else "#cfe6df"))
+        painter.drawText(r.adjusted(16, 0, -12, 0), Qt.AlignVCenter | Qt.AlignLeft, index.data())
+        key = index.data(Qt.UserRole)
+        if key:
+            f.setBold(False); f.setPixelSize(12); painter.setFont(f); painter.setPen(QColor("#d6efe8" if sel else "#8fc0b2"))
+            painter.drawText(r.adjusted(0, 0, -14, 0), Qt.AlignVCenter | Qt.AlignRight, key)
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        from PySide6.QtCore import QSize
+        return QSize(100, 46)
+
+
 class _Bridge(QObject):
     found = Signal(object)
 
@@ -59,26 +86,30 @@ class MainWindow(QMainWindow):
     def __init__(self, conn):
         super().__init__()
         self.conn = conn
-        self.setWindowTitle(f"{APP_NAME}  v{APP_VERSION}"); self.resize(1360, 820)
+        self.setWindowTitle(f"{APP_NAME}  v{APP_VERSION}"); self.resize(1440, 860); self.setMinimumSize(1180, 700)
         root = QWidget(); self.setCentralWidget(root)
         h = QHBoxLayout(root); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(0)
-        side = QVBoxLayout(); side.setSpacing(0); side.setContentsMargins(0, 0, 0, 0)
-        brand = QLabel(f"<div style='color:white;font-size:16px;font-weight:700;padding:16px'>{masters.get_company(conn)['name']}<br/>"
-                       f"<span style='font-size:11px;font-weight:400;color:#a9cfc4'>{APP_NAME}</span></div>")
-        brand.setStyleSheet("background:#17584a"); side.addWidget(brand)
-        self.nav = QListWidget(); self.nav.setObjectName("nav"); self.nav.setFixedWidth(220); side.addWidget(self.nav, 1)
-        sw = QWidget(); sw.setLayout(side); sw.setFixedWidth(220); h.addWidget(sw)
+        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(250)
+        side = QVBoxLayout(sidebar); side.setSpacing(0); side.setContentsMargins(0, 0, 0, 0)
+        brand = QHBoxLayout(); brand.setContentsMargins(20, 22, 16, 18); brand.setSpacing(12)
+        badge = QLabel("KM"); badge.setAlignment(Qt.AlignCenter); badge.setFixedSize(40, 40)
+        badge.setStyleSheet("background:#25a287;color:white;font-weight:700;font-size:15px;border-radius:10px;")
+        from ..core import fy_of, today_iso
+        bt = QLabel(f"<div style='color:white;font-size:15px;font-weight:700'>{APP_NAME}</div><div style='color:#9fcdc0;font-size:12px'>FY {fy_of(today_iso())} · {masters.get_company(conn)['name']}</div>")
+        brand.addWidget(badge); brand.addWidget(bt, 1); side.addLayout(brand)
+        self.nav = QListWidget(); self.nav.setObjectName("nav"); self.nav.setItemDelegate(NavDelegate(self.nav)); self.nav.setMouseTracking(True); side.addWidget(self.nav, 1)
+        h.addWidget(sidebar)
         self.stack = QStackedWidget(); h.addWidget(self.stack, 1)
         self.pages = []
         for name, cls, key in NAV:
             p = cls(conn, self); self.pages.append(p); self.stack.addWidget(p)
-            self.nav.addItem(QListWidgetItem(f"{name}" + (f"      {key}" if key else "")))
+            it = QListWidgetItem(name); it.setData(Qt.UserRole, key); self.nav.addItem(it)
             if key:
                 QShortcut(QKeySequence(key), self, activated=lambda i=len(self.pages) - 1: self.go(i))
         self.update_btn = QPushButton(""); self.update_btn.setObjectName("primary"); self.update_btn.setVisible(False)
-        self.update_btn.setStyleSheet("margin:10px;")
-        side.addWidget(self.update_btn)
-        ver = QLabel(f"v{APP_VERSION}"); ver.setStyleSheet("background:#17584a;color:#a9cfc4;padding:6px 16px"); side.addWidget(ver)
+        self.update_btn.setStyleSheet("margin:10px 16px;")
+        side.addWidget(self.update_btn); self.update_btn.setVisible(False)
+        ver = QLabel(f"v{APP_VERSION}"); ver.setStyleSheet("color:#9fcdc0;padding:12px 20px;font-size:12px"); side.addWidget(ver)
         self._found = None
         self.update_btn.clicked.connect(lambda: run_update(self, self._found))
         self.bridge = _Bridge(); self.bridge.found.connect(self._update_found)

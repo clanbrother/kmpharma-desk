@@ -22,7 +22,7 @@ class SalesPage(Page):
         self.free_touched = False
         self.cust = None
 
-        root = QVBoxLayout(self); root.setContentsMargins(20, 14, 20, 14); root.setSpacing(10)
+        root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24); root.setSpacing(14)
         root.addLayout(self.title_bar("New sale", "Type the first letters of a medicine, press Enter, enter the quantity."))
 
         top = QHBoxLayout()
@@ -32,10 +32,9 @@ class SalesPage(Page):
         self.paymode = QComboBox(); self.paymode.addItems(["Credit", "Cash", "UPI", "Card"])
         self.give_free = QCheckBox("Give free scheme on this bill"); self.give_free.setChecked(True)
         for t, w in (("Customer", self.customer), ("Date", self.date), ("Salesman", self.salesman), ("Payment", self.paymode)):
-            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col)
-        top.addStretch(1)
+            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col, 4 if t in ('Customer', 'Supplier') else 1)
         root.addWidget(card(top))
-        self.cust_info = QLabel(""); root.addWidget(self.cust_info)
+        self.cust_info = QLabel(""); root.addWidget(self.cust_info); self.cust_info.setMinimumHeight(0)
 
         # entry row
         ent = QGridLayout(); ent.setHorizontalSpacing(8)
@@ -52,10 +51,10 @@ class SalesPage(Page):
             ent.addWidget(label(h, "muted"), 0, i); ent.addWidget(w, 1, i)
         ent.setColumnStretch(0, 3); ent.setColumnStretch(1, 2)
         root.addWidget(card(ent))
-        self.item_info = QLabel(""); root.addWidget(self.item_info)
+        self.item_info = QLabel("Tip: type the first 2–3 letters of a medicine, use ↑ ↓ and Enter to pick."); self.item_info.setObjectName("muted"); root.addWidget(self.item_info)
 
         self.table = make_table(["#", "Medicine", "Batch", "Exp", "Qty", "Free", "Rate", "Disc %", "GST %", "Amount"],
-                                [36, 300, 100, 60, 60, 60, 80, 60, 60, 100], stretch=1)
+                                [44, 300, 110, 80, 80, 80, 100, 80, 80, 130], stretch=1)
         root.addWidget(self.table, 1)
 
         bot = QHBoxLayout()

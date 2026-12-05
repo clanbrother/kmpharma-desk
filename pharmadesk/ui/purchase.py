@@ -26,7 +26,7 @@ class PurchasePage(Page):
     def __init__(self, conn, main=None):
         super().__init__(conn, main)
         self.lines, self.cur = [], None
-        root = QVBoxLayout(self); root.setContentsMargins(20, 14, 20, 14); root.setSpacing(10)
+        root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24); root.setSpacing(14)
         root.addLayout(self.title_bar("Purchase entry", "Enter the supplier's bill. Stock is added batch-wise."))
         top = QHBoxLayout()
         self.supplier = PartyCombo(conn, "S"); self.supplier.setMinimumWidth(320)
@@ -34,8 +34,7 @@ class PurchasePage(Page):
         self.date = date_edit()
         self.bill_total = _spin(99999999, 2)
         for t, w in (("Supplier", self.supplier), ("Supplier bill no", self.bill_no), ("Bill date", self.date), ("Bill total as printed (optional)", self.bill_total)):
-            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col)
-        top.addStretch(1)
+            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col, 4 if t in ('Customer', 'Supplier') else 1)
         root.addWidget(card(top))
 
         g = QGridLayout(); g.setHorizontalSpacing(8)
@@ -168,7 +167,7 @@ class ReturnsPage(Page):
     def __init__(self, conn, main=None):
         super().__init__(conn, main)
         self.lines, self.cur = [], None
-        root = QVBoxLayout(self); root.setContentsMargins(20, 14, 20, 14); root.setSpacing(10)
+        root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24); root.setSpacing(14)
         root.addLayout(self.title_bar("Returns", "Customer returns to us (credit note) or our returns to a supplier (debit note)."))
         top = QHBoxLayout()
         self.kind = QComboBox(); self.kind.addItem("Customer return (sales return)", "SR"); self.kind.addItem("Return to supplier (purchase return)", "PR")
@@ -176,7 +175,7 @@ class ReturnsPage(Page):
         self.date = date_edit(); self.reason = QLineEdit(); self.reason.setPlaceholderText("Reason (expired, damaged, wrong supply…)")
         self.restock = QCheckBox("Put back in stock"); self.restock.setChecked(True)
         for t, w in (("Type", self.kind), ("Party", self.party), ("Date", self.date), ("Reason", self.reason)):
-            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col)
+            col = QVBoxLayout(); col.setSpacing(2); col.addWidget(label(t, "muted")); col.addWidget(w); top.addLayout(col, 4 if t in ('Customer', 'Supplier') else 1)
         top.addWidget(self.restock); root.addWidget(card(top))
         g = QGridLayout()
         self.search = ItemSearch(conn, lambda: qdate_to_iso(self.date.date())); self.search.setMinimumWidth(300)

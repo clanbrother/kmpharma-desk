@@ -12,7 +12,7 @@ class StockPage(Page):
     def __init__(self, conn, main=None):
         super().__init__(conn, main)
         self.ids = []
-        root = QVBoxLayout(self); root.setContentsMargins(20, 14, 20, 14); root.setSpacing(10)
+        root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24); root.setSpacing(14)
         root.addLayout(self.title_bar("Stock & expiry", "Every batch in your godown. Red = expired, amber = expires within 3 months."))
         top = QHBoxLayout()
         self.search = QLineEdit(); self.search.setPlaceholderText("Search medicine…"); self.search.setMinimumWidth(280)
@@ -24,7 +24,7 @@ class StockPage(Page):
         root.addLayout(top)
         self.summary = QLabel(""); root.addWidget(self.summary)
         self.table = make_table(["Medicine", "Company", "Batch", "Expiry", "Qty", "MRP", "PTR", "Cost", "Value at cost", "Rack"],
-                                [320, 160, 100, 70, 70, 80, 80, 80, 110, 70], stretch=0)
+                                [340, 180, 110, 80, 80, 90, 90, 90, 130, 80], stretch=0)
         root.addWidget(self.table, 1)
         self.search.textChanged.connect(self.refresh); self.filter.currentIndexChanged.connect(self.refresh)
         self.adj.clicked.connect(self.adjust); self.opening.clicked.connect(self.add_opening)

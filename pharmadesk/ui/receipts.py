@@ -86,7 +86,7 @@ class _Entry(QWidget):
 class ReceiptsPage(Page):
     def __init__(self, conn, main=None):
         super().__init__(conn, main)
-        root = QVBoxLayout(self); root.setContentsMargins(20, 14, 20, 14)
+        root = QVBoxLayout(self); root.setContentsMargins(32, 26, 32, 24)
         root.addLayout(self.title_bar("Receipts & payments", "Record money received from customers and paid to suppliers."))
         self.tabs = QTabWidget()
         self.rc = _Entry(conn, "C", main); self.py = _Entry(conn, "S", main)
